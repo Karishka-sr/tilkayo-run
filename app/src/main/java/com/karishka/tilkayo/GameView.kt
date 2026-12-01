@@ -1920,7 +1920,7 @@ class GameView(context: Context) : View(context) {
         if (cats.isEmpty()) return
         val t = tilePx
         val camX = if (mapW * t <= W) (W - mapW * t) / 2f else (W / 2f - px).coerceIn(-(mapW * t - W), 0f)
-        val camY = (H * 0.55f - py).coerceIn(-(mapH * t - H), 0f)
+        val camY = if (mapH * t <= H) (H - mapH * t) / 2f else (H * 0.55f - py).coerceIn(-(mapH * t - H), 0f)
         fill.shader = null
         val path = Path()
         for (cat in cats) {
@@ -2111,7 +2111,7 @@ class GameView(context: Context) : View(context) {
 
     private fun drawBackground(c: Canvas) {
         val t = tilePx
-        val camY = (H * 0.55f - py).coerceIn(-(mapH * t - H), 0f)
+        val camY = if (mapH * t <= H) (H - mapH * t) / 2f else (H * 0.55f - py).coerceIn(-(mapH * t - H), 0f)
         val surfScreenY = camY + surfaceMean * t
         fill.shader = null
         if (surfScreenY > 0f) {
