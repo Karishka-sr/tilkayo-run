@@ -136,6 +136,10 @@ class GameView(context: Context) : View(context) {
     private var worldSeed = 0L
     private var vy = 0f
     private var onGround = false
+    private var runKills = 0
+    private var runStXp = 0f
+    private var tutorialT = 0f
+    private var miniBmp: Bitmap? = null
 
     private val particles = ArrayList<Particle>()
     private class Particle(var x: Float, var y: Float, var vx: Float, var vy: Float, var life: Float, var t: Float, var color: Int, var size: Float)
@@ -568,6 +572,7 @@ class GameView(context: Context) : View(context) {
         grawDecreases(dt)
         if (state == State.PLAY && alive) {
             t += dt
+            gameStartT += dt
             xp += dt * 3f
             giveXp(0f)
             updatePlayer(dt)
@@ -584,6 +589,7 @@ class GameView(context: Context) : View(context) {
         if (grace > 0f) grace = max(0f, grace - dt)
         if (penalty > 0f) penalty = max(0f, penalty - dt)
         if (msgShow > 0f) msgShow = max(0f, msgShow - dt)
+        if (tutorialT > 0f) tutorialT = max(0f, tutorialT - dt)
     }
 
     // ==================== ИГРОК ====================
@@ -692,6 +698,10 @@ class GameView(context: Context) : View(context) {
         moveTgX = -1f
         moveTgY = -1f
         genWorld()
+        buildMini()
+        runKills = 0
+        runStXp = xp
+        tutorialT = if (levelKind == 0 && levelIdx == 1) 16f else 0f
         val sc = mapW / 2
         val ss = if (surfaceTop.size > sc) surfaceTop[sc] else 40
         px = sc * tilePx + tilePx / 2f
@@ -835,6 +845,69 @@ class GameView(context: Context) : View(context) {
         }
     }
 
+    // ==================== МИНИ-КАРТА ====================
+    private fun miniColor(b: Int, cy: Int, cx: Int): Int = when {
+        b == FLOOR -> 0x00000000.toInt()
+        b == BEDROCK -> 0xFF3E2A23.toInt()
+        b == WOOD -> 0xFF5C4425.toInt()
+        b == DIRT -> if (cy > 0 && map[cy - 1][cx] == FLOOR) 0xFF5DB844.toInt() else 0xFF8B6B43.toInt()
+        b == BAR -> 0xFFB08968.toInt()
+        isOre(b) -> 0xFFE8C435.toInt()
+        else -> 0xFF7C8790.toInt()
+    }
+
+    private fun buildMini() {
+        if (mapW < 2 || mapH < 2) return
+        miniBmp?.recycle()
+        miniBmp = Bitmap.createBitmap(mapW, mapH, Bitmap.Config.ARGB_8888)
+        val mb = miniBmp
+        if (mb != null) {
+            for (cy in 0 until mapH) for (cx in 0 until mapW) {
+                mb.setPixel(cx, cy, miniColor(map[cy][cx], cy, cx))
+            }
+        }
+    }
+
+    private fun miniPaintCell(cx: Int, cy: Int) {
+        if (cx < 0 || cy < 0 || cx >= mapW || cy >= mapH) return
+        val mb = miniBmp ?: return
+        mb.setPixel(cx, cy, miniColor(map[cy][cx], cy, cx))
+    }
+
+    private fun drawMinimap(c: Canvas, s: Float) {
+        val mb = miniBmp ?: return
+        if (mapW < 2) return
+        val mw = min(150f * s, W * 0.3f)
+        val mh = mw * mapH / mapW
+        val x = 12f * s
+        val y = 112f * s
+        fill.shader = null
+        fill.color = 0xCC101A12.toInt()
+        c.drawRoundRect(RectF(x - 3f * s, y - 3f * s, x + mw + 3f * s, y + mh + 3f * s), 8f * s, 8f * s, fill)
+        c.drawBitmap(mb, null, RectF(x, y, x + mw, y + mh), fill)
+        val t = tilePx
+        fill.color = 0xFFFFFFFF.toInt()
+        c.drawCircle(x + mw * (px / (mapW * t)), y + mh * (py / (mapH * t)), 3.5f * s, fill)
+        fill.color = 0xFFFF5A6A.toInt()
+        for (cat in cats) {
+            c.drawCircle(x + mw * (cat.x / (mapW * t)), y + mh * (cat.y / (mapH * t)), 2.6f * s, fill)
+        }
+    }
+
+    private fun drawTutorial(c: Canvas, s: Float) {
+        if (tutorialT <= 0f) return
+        text.textAlign = Paint.Align.CENTER
+        text.color = 0xEFFFFFFF.toInt()
+        text.isFakeBoldText = true
+        text.textSize = 15f * s
+        val yb = H - 200f * s
+        c.drawText("ДЖОЙСТИК — движение  •  КНОПКА ▲ — прыжок", W / 2f, yb, text)
+        text.textSize = 13f * s
+        c.drawText("Тап по блоку рядом — добыча / атака / установка", W / 2f, yb + 24f * s, text)
+        c.drawText("Цель: добудь блоков " + goal + "/" + goalNeed + " (начни с земли и камня)", W / 2f, yb + 46f * s, text)
+        text.isFakeBoldText = false
+    }
+
     // ==================== ДЕЙСТВИЯ ====================
     private fun handItem(): Int = if (sel in 0 until inv.size) inv[sel].item else 0
 
@@ -894,6 +967,7 @@ class GameView(context: Context) : View(context) {
         val wy = cy * tilePx + tilePx / 2
         blockDmg[cy][cx] = 0f
         map[cy][cx] = FLOOR
+        miniPaintCell(cx, cy)
         spawnBurst(wx, wy, blockColor(b))
         if (b != BAR) {
             addItem(b, 1)
@@ -913,6 +987,7 @@ class GameView(context: Context) : View(context) {
             if (!solidAt(cx, cy)) {
                 map[cy][cx] = BAR
                 blockDmg[cy][cx] = 0f
+                miniPaintCell(cx, cy)
                 removeItem(item, 1)
                 sound.place()
             }
@@ -944,6 +1019,7 @@ class GameView(context: Context) : View(context) {
 
     private fun killCat(c: Cat) {
         cats.remove(c)
+        runKills++
         addItem(FOOD_BASE + (Math.random() * 60).toInt().coerceIn(0, 59), 1)
         giveXp(3f)
         grace = max(grace, 60f)
@@ -1108,6 +1184,7 @@ class GameView(context: Context) : View(context) {
                     if (blockDmg[by][bx] >= 35f) {
                         blockDmg[by][bx] = 0f
                         map[by][bx] = FLOOR
+                        miniPaintCell(bx, by)
                         addItem(WOOD, 1)
                         spawnBurst(bx * t + t / 2, by * t + t / 2, blockColor(BAR))
                     }
@@ -1320,7 +1397,7 @@ class GameView(context: Context) : View(context) {
         moveTgY = -1f
     }
 
-    private fun hotbarSize(): Int = 6
+    private fun hotbarSize(): Int = 10
 
     private fun enterScreen(s: State) {
         state = s
@@ -1344,9 +1421,9 @@ class GameView(context: Context) : View(context) {
         val pause = RectF(W - 12f * s - pz, 12f * s, W - 12f * s, 12f * s + pz)
         val joy = RectF(0f, H * 0.45f, W * 0.38f, H)
         val hot = Array(hotbarSize()) { i ->
-            val hs = 48f * s
-            val gap = 8f * s
-            RectF(W - (hotbarSize() - i) * (hs + gap), btnY - 12f * s - hs, W - (hotbarSize() - i - 1) * (hs + gap) - gap, btnY - 12f * s)
+            val hs = min(48f * s, (W * 0.52f) / hotbarSize())
+            val gap = 6f * s
+            RectF(W - (hotbarSize() - i) * (hs + gap), btnY - 10f * s - hs, W - (hotbarSize() - i - 1) * (hs + gap) - gap, btnY - 10f * s)
         }
         // отдельная кнопка прыжка (правее над хотбаром)
         val jump = RectF(W - 138f * s, btnY - 12f * s - 132f * s, W - 38f * s, btnY - 12f * s - 44f * s)
@@ -1553,6 +1630,9 @@ class GameView(context: Context) : View(context) {
         text.color = 0xFFFFD54A.toInt()
         text.textSize = 12f * s
         c.drawText("Цель: " + goal + "/" + goalNeed, W - 12f * s, 52f * s, text)
+
+        drawMinimap(c, s)
+        drawTutorial(c, s)
 
         if (grace > 0f) {
             val sec = (grace.toInt() % 60).toString().padStart(2, '0')
@@ -2515,14 +2595,15 @@ class GameView(context: Context) : View(context) {
         text.textAlign = Paint.Align.CENTER
         text.color = 0xFFEAF7EF.toInt()
         text.textSize = 13f * s
-        c.drawText("Время: " + fmt1(gameStartT) + " с", W / 2f, card.centerY() - 60f * s, text)
-        c.drawText("Уровень " + level + " • XP " + fmt1(xp), W / 2f, card.centerY() - 36f * s, text)
-        c.drawText("Добыто руды: " + oreMined, W / 2f, card.centerY() - 12f * s, text)
+        c.drawText("Время: " + fmt1(gameStartT) + " с", W / 2f, card.centerY() - 82f * s, text)
+        c.drawText("Уровень " + level + " • XP " + fmt1(xp), W / 2f, card.centerY() - 58f * s, text)
+        c.drawText("Блоков: " + goal + "  •  Руды: " + oreMined, W / 2f, card.centerY() - 34f * s, text)
+        c.drawText("Опыт за забег: +" + (xp - runStXp).toInt(), W / 2f, card.centerY() - 10f * s, text)
         val openTxt = if (won) (if (levelKind == 0) "Мир " else "Шахта ") + levelIdx + " открыт!" else ""
-        if (openTxt.isNotEmpty()) c.drawText(openTxt, W / 2f, card.centerY() + 12f * s, text)
+        if (openTxt.isNotEmpty()) c.drawText(openTxt, W / 2f, card.centerY() + 14f * s, text)
         val bw = min(card.width() * 0.7f, 240f * s)
         val bh = 50f * s
-        val bt = card.centerY() + 44f * s
+        val bt = card.centerY() + 46f * s
         val b1 = RectF(card.centerX() - bw / 2, bt, card.centerX() + bw / 2, bt + bh)
         val b2 = RectF(card.centerX() - bw / 2, bt + bh + 12f * s, card.centerX() + bw / 2, bt + bh + 12f * s + bh)
         drawButton(c, b1, "Ещё раз", BtnStyle.PRIMARY)
