@@ -2,13 +2,14 @@ package com.karishka.tilkayo
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -16,6 +17,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.MotionEvent
@@ -29,8 +31,9 @@ import kotlin.math.sin
 
 class GameView(context: Context) : View(context) {
 
-    private enum class State { MENU, HOWTO, SETTINGS, PLAY, PAUSE, OVER }
+    private enum class State { MENU, SETTINGS, LEVELS, PLAY, PAUSE, INVENTORY, CRAFT, UPGRADE, OVER }
     private enum class BtnStyle { PRIMARY, SECONDARY, WARN }
+    private enum class SType { TOGGLE, SLIDER, CYCLER, ACTION }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -41,90 +44,408 @@ class GameView(context: Context) : View(context) {
     private var H = 1f
     private var scale = 1f
     private var state = State.MENU
-
-    private var bgShader: LinearGradient? = null
-    private var glowShader: RadialGradient? = null
+    private var prevState = State.MENU
 
     private var t = 0f
     private var animTime = 0f
-    private var jumps = 0
-    private var spawnTimer = 0f
-    private var spawnInterval = 2.4f
+    private var lastNano = 0L
+    private var spreadX = 0f
+    private var spreadY = 0f
     private var shake = 0f
     private var flash = 0f
-    private var muted = false
-    private var best = 0f
 
-    // Настройки
+    // ---- настройки (SharedPreferences) ----
+    private val prefs = context.getSharedPreferences("tik", Context.MODE_PRIVATE)
     private var uiScaleIdx = 1
     private var musicOn = true
     private var sfxOn = true
     private var musicVol = 70
     private var sfxVol = 80
-    private var diff = 1
-    private var density = 1
     private var particlesOn = true
     private var shakeOn = true
     private var vibroOn = false
     private var fpsOn = false
+    private var orient = 0
     private var fpsTime = 0f
     private var fpsFrames = 0
     private var fpsValue = 0
 
-    private val uiMult: Float get() = when (uiScaleIdx) { 0 -> 0.9f; 2 -> 1.15f; else -> 1f }
-    private val diffInterval: Float get() = when (diff) { 0 -> 3.2f; 2 -> 1.9f; 3 -> 1.4f; else -> 2.4f }
-    private val diffSpeed: Float get() = when (diff) { 0 -> 0.8f; 2 -> 1.15f; 3 -> 1.35f; else -> 1f }
-    private val diffSizeMax: Float get() = when (diff) { 0 -> 0.62f; 2 -> 0.8f; 3 -> 0.9f; else -> 0.72f }
-    private val densityFactor: Float get() = when (density) { 0 -> 1.35f; 2 -> 0.75f; else -> 1f }
-    private val maxCats: Int get() = when (density) { 0 -> 5; 2 -> 14; else -> 8 }
+    private val uiMult: Float get() = when (uiScaleIdx) { 0 -> 0.88f; 2 -> 1.14f; else -> 1f }
 
+    // ---- мир и прогресс ----
+    private var levelKind = 0 // 0 = мир, 1 = шахта
+    private var levelIdx = 1  // 1..100 мир / 1..30 шахта
+    private var bestWorld = 1
+    private var bestMine = 1
+    private var worldSel = 1
+    private var mineSel = 1
+    private var muted = false
+
+    private var mapW = 44
+    private var mapH = 30
+    private var map = Array(44) { IntArray(30) }
+    private var blockDmg = Array(44) { FloatArray(30) }
+    private var torchGrid = Array(44) { BooleanArray(30) }
+    private val tilePx: Float get() = 46f * scale
+
+    // ---- игрок ----
+    private var px = 0f
+    private var py = 0f
+    private var lookDir = 1
+    private var hp = 20f
+    private var hunger = 20f
+    private var xp = 0f
+    private var level = 1
+    private var nextNeed = 30f
+    private var points = 0
+    private val upg = IntArray(6)
+    private var moveTgX = -1f
+    private var moveTgY = -1f
+    private var joyOx = 0f
+    private var joyOy = 0f
+    private var joyOn = false
+    private var joyDx = 0f
+    private var joyDy = 0f
+    private var mineTick = 0f
+    private var attackCd = 0f
+    private var goal = 0
+    private var goalNeed = 12
+    private var alive = true
+    private var gameStartT = 0f
+    private var oreMined = 0
+
+    private class ItemStack(var item: Int, var count: Int)
+    private val inv = ArrayList<ItemStack>()
+    private var hot0 = 0
+    private var sel = -1
+    private var sel2 = -1
+    private var scroll = 0
+
+    // ---- коты ----
+    private class Cat(var x: Float, var y: Float, var hp: Float, var calm: Float, var atCd: Float, var dir: Int)
     private val cats = ArrayList<Cat>()
+    private var spawnTimer = 0f
+    private var grace = 0f
+    private var catCount = 3
+
     private val particles = ArrayList<Particle>()
+    private class Particle(var x: Float, var y: Float, var vx: Float, var vy: Float, var life: Float, var t: Float, var color: Int, var size: Float)
 
     private var fx0 = 0f
     private var fy0 = 0f
     private var fx1 = 0f
     private var fy1 = 0f
 
-    private var px = 0f
-    private var py = 0f
-    private var pz = 0f
-    private var pFromX = 0f
-    private var pFromY = 0f
-    private var pToX = 0f
-    private var pToY = 0f
-    private var pJumping = false
-    private var pJT = 0f
-    private var pDur = 0.46f
-    private var pRecovery = 0f
-    private var pCooldown = 0f
-    private var pFace = 1
-    private var pSquash = 0f
-
     private var bmpA: Bitmap? = null
     private var bmpB: Bitmap? = null
     private val catBitmaps = ArrayList<Bitmap>()
+    private val tileTex = arrayOfNulls<Bitmap>(14)
 
-    private val prefs = context.getSharedPreferences("tik", Context.MODE_PRIVATE)
     private val sound = SoundFx(context.applicationContext)
-
-    private var lastNano = 0L
 
     init {
         isFocusable = true
         bmpA = loadAsset("tilkayo_a.png")
         bmpB = loadAsset("tilkayo_b.png")
-        val sprites = arrayOf("tilkayo_a", "tilkayo_b", "cat2", "cat3", "cat4", "cat5", "cat6", "cat7")
-        for (s in sprites) {
+        for (s in arrayOf("tilkayo_a", "tilkayo_b", "cat2", "cat3", "cat4", "cat5", "cat6", "cat7")) {
             loadAsset("$s.png")?.let { catBitmaps.add(it) }
         }
-        best = prefs.getFloat("best", 0f)
-        muted = prefs.getBoolean("muted", false)
-        applySettings()
+        loadPrefs()
+        bestWorld = prefs.getInt("bestWorld", 1)
+        bestMine = prefs.getInt("bestMine", 1)
         sound.muted = muted
         sound.refresh()
+        applyOrient()
     }
 
+    private fun loadPrefs() {
+        uiScaleIdx = prefs.getInt("uiScale", 1).coerceIn(0, 2)
+        musicOn = prefs.getBoolean("musicOn", true)
+        sfxOn = prefs.getBoolean("sfxOn", true)
+        musicVol = prefs.getInt("musicVol", 70).coerceIn(0, 100)
+        sfxVol = prefs.getInt("sfxVol", 80).coerceIn(0, 100)
+        particlesOn = prefs.getBoolean("particles", true)
+        shakeOn = prefs.getBoolean("shake", true)
+        vibroOn = prefs.getBoolean("vibro", false)
+        fpsOn = prefs.getBoolean("fps", false)
+        orient = prefs.getInt("orient", 0).coerceIn(0, 2)
+        muted = prefs.getBoolean("muted", false)
+        upg[0] = prefs.getInt("upg0", 0).coerceIn(0, 10)
+        upg[1] = prefs.getInt("upg1", 0).coerceIn(0, 10)
+        upg[2] = prefs.getInt("upg2", 0).coerceIn(0, 10)
+        upg[3] = prefs.getInt("upg3", 0).coerceIn(0, 10)
+        upg[4] = prefs.getInt("upg4", 0).coerceIn(0, 10)
+        upg[5] = prefs.getInt("upg5", 0).coerceIn(0, 10)
+        level = prefs.getInt("level", 1).coerceAtLeast(1)
+        xp = prefs.getFloat("xp", 0f)
+        points = prefs.getInt("points", 0).coerceAtLeast(0)
+        nextNeed = 30f + (level - 1) * 20f
+    }
+
+    private fun applyOrient() {
+        val a = context as? Activity ?: return
+        try {
+            a.requestedOrientation = when (orient) {
+                1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                2 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    
+
+    // ==================== БЛОКИ ====================
+    companion object {
+        const val FLOOR = 0
+        const val DIRT = 1
+        const val STONE = 2
+        const val WOOD = 3
+        const val COAL = 4
+        const val IRON = 5
+        const val GOLD = 6
+        const val EMERALD = 7
+        const val DIAMOND = 8
+        const val REDSTONE = 9
+        const val LAPIS = 10
+        const val OBSIDIAN = 11
+        const val BEDROCK = 12
+        const val BAR = 13
+
+        const val IT_PICK_WOOD = 101
+        const val IT_SHO_WOOD = 111
+        const val IT_AXE_WOOD = 121
+        const val IT_SWD_WOOD = 131
+        const val IT_BARR = 140
+        const val IT_TORCH = 141
+        const val FOOD_BASE = 200
+    }
+
+    private fun blockHardness(b: Int): Float = when (b) {
+        DIRT -> 1.5f; STONE -> 3f; WOOD -> 2f; COAL -> 3f; IRON -> 4f; GOLD -> 5f
+        EMERALD -> 5.5f; DIAMOND -> 6f; REDSTONE -> 4.5f; LAPIS -> 4.5f
+        OBSIDIAN -> 12f; BEDROCK -> 1e9f; BAR -> 35f; else -> 0f
+    }
+
+    private fun blockName(b: Int): String = when (b) {
+        DIRT -> "Дёрн"; STONE -> "Камень"; WOOD -> "Дерево"; COAL -> "Уголь"; IRON -> "Железо"
+        GOLD -> "Золото"; EMERALD -> "Изумруд"; DIAMOND -> "Алмаз"; REDSTONE -> "Редстоун"
+        LAPIS -> "Лазурит"; OBSIDIAN -> "Обсидиан"; BEDROCK -> "Бедрок"; BAR -> "Баррикада"
+        else -> "Пол"
+    }
+
+    private fun blockColor(b: Int): Int = when (b) {
+        DIRT -> 0xFF8B5A2B.toInt(); STONE -> 0xFF7F8C8D.toInt(); WOOD -> 0xFF6D4C2F.toInt()
+        COAL -> 0xFF303030.toInt(); IRON -> 0xFFD8CDC4.toInt(); GOLD -> 0xFFFFD54A.toInt()
+        EMERALD -> 0xFF4FC98A.toInt(); DIAMOND -> 0xFF6FE3FF.toInt(); REDSTONE -> 0xFFE0515B.toInt()
+        LAPIS -> 0xFF3F6FB5.toInt(); OBSIDIAN -> 0xFF241a3b.toInt(); BEDROCK -> 0xFF3A3A3A.toInt()
+        BAR -> 0xFFA1887F.toInt(); else -> 0xFF4C8C3F.toInt()
+    }
+
+    private fun isOre(b: Int): Boolean = b in COAL..LAPIS
+
+    // ==================== ИНСТРУМЕНТЫ ====================
+    private fun toolKind(i: Int): Int = when (i) {
+        in IT_PICK_WOOD..IT_PICK_WOOD + 4 -> 1
+        in IT_SHO_WOOD..IT_SHO_WOOD + 4 -> 2
+        in IT_AXE_WOOD..IT_AXE_WOOD + 4 -> 3
+        in IT_SWD_WOOD..IT_SWD_WOOD + 4 -> 4
+        else -> 0
+    }
+    private fun toolTier(i: Int): Int = when (i) {
+        in IT_PICK_WOOD..IT_PICK_WOOD + 4 -> i - IT_PICK_WOOD + 1
+        in IT_SHO_WOOD..IT_SHO_WOOD + 4 -> i - IT_SHO_WOOD + 1
+        in IT_AXE_WOOD..IT_AXE_WOOD + 4 -> i - IT_AXE_WOOD + 1
+        in IT_SWD_WOOD..IT_SWD_WOOD + 4 -> i - IT_SWD_WOOD + 1
+        else -> 0
+    }
+
+    private val tierPower = floatArrayOf(1.5f, 2.5f, 4f, 5.5f, 8f)
+
+    private fun mineRate(hand: Int, block: Int): Float {
+        if (block == FLOOR || block == BEDROCK) return 0f
+        val k = toolKind(hand)
+        val tt = toolTier(hand)
+        val base = if (tt in 1..5) tierPower[tt - 1] else 0.6f
+        return when {
+            k == 1 && (block == STONE || isOre(block) || block == OBSIDIAN) -> base * 3f
+            k == 2 && block == DIRT -> base * 3f
+            k == 3 && block == WOOD -> base * 3f
+            k == 0 -> 0.6f
+            else -> base
+        }
+    }
+
+    private fun swordDmg(i: Int): Int {
+        val tt = toolTier(i)
+        if (toolKind(i) != 4) return 2
+        return if (tt in 1..5) intArrayOf(3, 4, 6, 7, 11)[tt - 1] else 2
+    }
+
+    // ==================== ЕДА (60 видов) ====================
+    private class Food(val name: String, val hunger: Int, val heal: Int)
+    private fun foods(): List<Food> = listOf(
+        Food("Яблоко", 4, 1), Food("Золотое яблоко", 7, 8), Food("Стейк", 8, 2),
+        Food("Жареная свинина", 8, 2), Food("Жареная курица", 6, 2), Food("Хлеб", 5, 1),
+        Food("Печенье", 2, 0), Food("Морковь", 3, 0), Food("Печёный картофель", 5, 1),
+        Food("Золотая морковь", 6, 4), Food("Арбуз", 3, 0), Food("Сладкие ягоды", 2, 0),
+        Food("Светящиеся ягоды", 2, 0), Food("Грибной суп", 6, 2), Food("Тыквенный пирог", 8, 3),
+        Food("Торт", 6, 2), Food("Суп из кролика", 10, 4), Food("Жареный лосось", 6, 2),
+        Food("Сырой лосось", 2, 0), Food("Сырая треска", 2, 0), Food("Жареная треска", 5, 1),
+        Food("Сырая говядина", 3, 0), Food("Сырая свинина", 3, 0), Food("Сырая курица", 2, 0),
+        Food("Гнилая плоть", 4, -2), Food("Тропическая рыба", 1, 0), Food("Пузырьковый чай", 4, 1),
+        Food("Суши", 6, 2), Food("Пицца", 9, 3), Food("Шаурма", 10, 2),
+        Food("Борщ", 9, 3), Food("Пельмени", 7, 2), Food("Блины с мёдом", 8, 3),
+        Food("Сыр", 5, 1), Food("Молоко", 2, 1), Food("Яйцо", 1, 0),
+        Food("Варёное яйцо", 3, 1), Food("Омлет", 5, 1), Food("Чизкейк", 7, 2),
+        Food("Мороженое", 4, 1), Food("Шоколад", 4, 1), Food("Шоколадный батончик", 5, 1),
+        Food("Мармелад", 3, 1), Food("Зефир", 3, 1), Food("Пончик", 6, 1),
+        Food("Круассан", 5, 1), Food("Гамбургер", 9, 2), Food("Картофель фри", 5, 0),
+        Food("Попкорн", 3, 0), Food("Чипсы", 4, 0), Food("Орехи", 3, 1),
+        Food("Сухофрукты", 4, 1), Food("Банан", 4, 0), Food("Апельсин", 4, 1),
+        Food("Виноград", 2, 0), Food("Вишня", 2, 0), Food("Клубника", 2, 0),
+        Food("Мёд", 4, 3), Food("Зелье силы", 0, 6)
+    )
+
+    private fun foodOf(item: Int): Food? =
+        if (item in FOOD_BASE..(FOOD_BASE + 59)) foods()[item - FOOD_BASE] else null
+
+    private fun isFood(i: Int): Boolean = i in FOOD_BASE..(FOOD_BASE + 59)
+
+    // ==================== РЕЦЕПТЫ ====================
+    private class Recipe(val name: String, val result: Int, val count: Int, val cost: List<Pair<Int, Int>>)
+    private val recipes: List<Recipe> = listOf(
+        Recipe("Баррикада", IT_BARR, 1, listOf(WOOD to 4)),
+        Recipe("Факел", IT_TORCH, 2, listOf(WOOD to 1, COAL to 1)),
+        Recipe("Деревянная кирка", IT_PICK_WOOD, 1, listOf(WOOD to 2)),
+        Recipe("Каменная кирка", IT_PICK_WOOD + 1, 1, listOf(STONE to 3, WOOD to 1)),
+        Recipe("Железная кирка", IT_PICK_WOOD + 2, 1, listOf(IRON to 3, WOOD to 1)),
+        Recipe("Золотая кирка", IT_PICK_WOOD + 3, 1, listOf(GOLD to 3, WOOD to 1)),
+        Recipe("Алмазная кирка", IT_PICK_WOOD + 4, 1, listOf(DIAMOND to 3, WOOD to 1)),
+        Recipe("Деревянная лопата", IT_SHO_WOOD, 1, listOf(WOOD to 1)),
+        Recipe("Каменная лопата", IT_SHO_WOOD + 1, 1, listOf(STONE to 2)),
+        Recipe("Железная лопата", IT_SHO_WOOD + 2, 1, listOf(IRON to 2)),
+        Recipe("Деревянный топор", IT_AXE_WOOD, 1, listOf(WOOD to 2)),
+        Recipe("Каменный топор", IT_AXE_WOOD + 1, 1, listOf(STONE to 3)),
+        Recipe("Железный топор", IT_AXE_WOOD + 2, 1, listOf(IRON to 3)),
+        Recipe("Деревянный меч", IT_SWD_WOOD, 1, listOf(WOOD to 2)),
+        Recipe("Каменный меч", IT_SWD_WOOD + 1, 1, listOf(STONE to 2)),
+        Recipe("Железный меч", IT_SWD_WOOD + 2, 1, listOf(IRON to 2)),
+        Recipe("Хлеб", FOOD_BASE + 5, 1, listOf(FOOD_BASE + 22 to 2)),
+        Recipe("Печёный картофель", FOOD_BASE + 8, 1, listOf(FOOD_BASE + 4 to 1)),
+        Recipe("Золотое яблоко", FOOD_BASE + 1, 1, listOf(FOOD_BASE to 1, GOLD to 4)),
+        Recipe("Омлет", FOOD_BASE + 38, 1, listOf(FOOD_BASE + 36 to 2))
+    )
+
+    private fun itemName(i: Int): String {
+        if (i in 1..13) return blockName(i)
+        if (i >= FOOD_BASE) return foods()[i - FOOD_BASE].name
+        return when (i) {
+            IT_BARR -> "Баррикада"
+            IT_TORCH -> "Факел"
+            IT_PICK_WOOD -> "Дер. кирка"
+            IT_PICK_WOOD + 1 -> "Каменная кирка"
+            IT_PICK_WOOD + 2 -> "Жел. кирка"
+            IT_PICK_WOOD + 3 -> "Зол. кирка"
+            IT_PICK_WOOD + 4 -> "Алм. кирка"
+            IT_SHO_WOOD -> "Дер. лопата"
+            IT_SHO_WOOD + 1 -> "Каменная лопата"
+            IT_SHO_WOOD + 2 -> "Жел. лопата"
+            IT_AXE_WOOD -> "Дер. топор"
+            IT_AXE_WOOD + 1 -> "Каменный топор"
+            IT_AXE_WOOD + 2 -> "Жел. топор"
+            IT_SWD_WOOD -> "Дер. меч"
+            IT_SWD_WOOD + 1 -> "Каменный меч"
+            IT_SWD_WOOD + 2 -> "Жел. меч"
+            else -> "?"
+        }
+    }
+
+    private fun itemColor(i: Int): Int = when {
+        i in 1..13 -> blockColor(i)
+        toolKind(i) == 1 -> 0xFFB0BEC5.toInt()
+        toolKind(i) == 2 -> 0xFFB0BEC5.toInt()
+        toolKind(i) == 3 -> 0xFF8D6E63.toInt()
+        toolKind(i) == 4 -> 0xFFE0E0E0.toInt()
+        i == IT_BARR -> 0xFFA1887F.toInt()
+        i == IT_TORCH -> 0xFFFF9800.toInt()
+        isFood(i) -> 0xFFFFF176.toInt()
+        else -> 0xFF9E9E9E.toInt()
+    }
+
+    private fun itemGlyph(i: Int): String = when {
+        i in 1..13 -> "#"
+        toolKind(i) == 1 -> "P"
+        toolKind(i) == 2 -> "Л"
+        toolKind(i) == 3 -> "T"
+        toolKind(i) == 4 -> "M"
+        i == IT_BARR -> "Б"
+        i == IT_TORCH -> "F"
+        isFood(i) -> "E"
+        else -> "?"
+    }
+
+    // ==================== ТЕКСТУРЫ (пиксель-арт в стиле Майнкрафт) ====================
+    private fun genTileTex(b: Int): Bitmap {
+        val s = 16f
+        val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val base = blockColor(b)
+        val dark = Color.rgb((Color.red(base) * 0.7f).toInt(), (Color.green(base) * 0.7f).toInt(), (Color.blue(base) * 0.7f).toInt())
+        val light = Color.rgb(min(255, (Color.red(base) * 1.25f).toInt()), min(255, (Color.green(base) * 1.25f).toInt()), min(255, (Color.blue(base) * 1.25f).toInt()))
+        val p = Paint()
+        p.color = base
+        c.drawRect(0f, 0f, s, s, p)
+        if (b == FLOOR) {
+            p.color = dark
+            for (yy in 0 until 4) for (xx in 0 until 4) {
+                if ((xx + yy) % 3 == 0 || (xx * 7 + yy * 11) % 4 == 1) {
+                    c.drawRect((xx * 4).toFloat(), (yy * 4).toFloat(), (xx * 4 + 4).toFloat(), (yy * 4 + 4).toFloat(), p)
+                }
+            }
+            p.color = light
+            for (i in 0 until 8) {
+                val x = ((i * 7) % 16).toFloat()
+                val y = ((i * 5) % 16).toFloat()
+                c.drawRect(x, y, x + 2f, y + 2f, p)
+            }
+        } else {
+            for (i in 0 until 24) {
+                val r = (Math.random() * 16).toInt().toFloat()
+                val rr = (Math.random() * 16).toInt().toFloat()
+                p.color = if (Math.random() < 0.5) dark else light
+                c.drawRect(r, rr, min(16f, r + 1f), min(16f, rr + 1f), p)
+            }
+            p.color = dark
+            c.drawRect(0f, 0f, s, 1f, p); c.drawRect(0f, 0f, 1f, s, p)
+            c.drawRect(s - 1f, 0f, s, s, p); c.drawRect(0f, s - 1f, s, s, p)
+            if (b == WOOD || b == BAR) {
+                p.color = dark
+                c.drawRect(6f, 0f, 10f, s, p)
+                p.color = light
+                c.drawRect(7f, 0f, 9f, s, p)
+            }
+            if (isOre(b)) {
+                p.color = 0xBB000000.toInt()
+                c.drawRect(3f, 3f, 5f, 4f, p); c.drawRect(10f, 6f, 12f, 8f, p)
+                c.drawRect(5f, 11f, 7f, 12f, p); c.drawRect(12f, 11f, 13f, 13f, p)
+                c.drawRect(2f, 8f, 3f, 9f, p)
+                p.color = 0xFFFFFFFF.toInt()
+                c.drawRect(3f, 3f, 4f, 4f, p); c.drawRect(10f, 6f, 11f, 7f, p)
+            }
+            if (b == COAL || b == REDSTONE) {
+                p.color = light
+                c.drawRect(4f, 4f, 12f, 12f, p)
+                p.color = 0xFF111111.toInt()
+                c.drawRect(6f, 6f, 10f, 10f, p)
+            }
+        }
+        return bmp
+    }
+
+
+    // ==================== ЗАГРУЗКА / ЦИКЛ ====================
     private fun loadAsset(name: String): Bitmap? = try {
         context.assets.open(name).use { BitmapFactory.decodeStream(it) }
     } catch (e: Exception) {
@@ -135,25 +456,12 @@ class GameView(context: Context) : View(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         W = w.toFloat()
         H = h.toFloat()
-        scale = (min(W, H) / 720f).coerceIn(0.75f, 1.7f)
-        val padX = max(24f * scale, W * 0.06f)
-        fx0 = padX
-        fx1 = W - padX
-        fy0 = H * 0.33f
-        fy1 = H * 0.90f
-        bgShader = LinearGradient(
-            0f, 0f, 0f, H,
-            intArrayOf(0xFF0A2016.toInt(), 0xFF0B2418.toInt(), 0xFF061009.toInt()),
-            floatArrayOf(0f, 0.55f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        val gy = (fy0 + fy1) / 2f
-        glowShader = RadialGradient(
-            W / 2f, gy, max(W, H) * 0.62f,
-            intArrayOf(Color.argb(50, 30, 70, 45), Color.argb(0, 0, 0, 0)),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        scale = (min(W, H) / 680f).coerceIn(0.68f, 1.8f)
+        fx0 = max(24f * scale, W * 0.04f)
+        fx1 = W - fx0
+        fy0 = max(24f * scale, H * 0.05f)
+        fy1 = H - fy0
+        for (b in 0..13) tileTex[b] = genTileTex(b)
     }
 
     override fun onAttachedToWindow() {
@@ -178,10 +486,10 @@ class GameView(context: Context) : View(context) {
         update(dt)
         drawBackground(c)
 
-        if (state == State.PLAY || state == State.PAUSE || state == State.OVER) {
+        if (state == State.PLAY) {
             c.save()
             if (shake > 0f && shakeOn) {
-                c.translate(rand(-shake * 8f, shake * 8f), rand(-shake * 8f, shake * 8f))
+                c.translate(rand(-shake * 9f, shake * 9f), rand(-shake * 9f, shake * 9f))
             }
             drawWorld(c)
             c.restore()
@@ -189,13 +497,21 @@ class GameView(context: Context) : View(context) {
 
         when (state) {
             State.MENU -> uiZone(c) { drawMenu(it) }
-            State.HOWTO -> uiZone(c) { drawHowTo(it) }
             State.SETTINGS -> uiZone(c) { drawSettings(it) }
+            State.LEVELS -> uiZone(c) { drawLevels(it) }
             State.PLAY -> uiZone(c) { drawHud(it) }
-            State.PAUSE -> { uiZone(c) { drawHud(it) }; uiZone(c) { drawPause(it) } }
+            State.PAUSE -> uiZone(c) { drawPause(it) }
+            State.INVENTORY -> uiZone(c) { drawInv(it) }
+            State.CRAFT -> uiZone(c) { drawCraft(it) }
+            State.UPGRADE -> uiZone(c) { drawUpgrade(it) }
             State.OVER -> uiZone(c) { drawOver(it) }
         }
 
+        if (flash > 0f) {
+            fill.shader = null
+            fill.color = Color.argb((flash * 150f).toInt().coerceIn(0, 255), 255, 40, 60)
+            c.drawRect(0f, 0f, W, H, fill)
+        }
         if (fpsOn) {
             fpsFrames++
             fpsTime += dt
@@ -207,159 +523,466 @@ class GameView(context: Context) : View(context) {
             text.textSize = max(11f, 12f * scale)
             text.color = 0x99FFFFFF.toInt()
             text.textAlign = Paint.Align.RIGHT
-            c.drawText("FPS " + fpsValue, W - 8f, H - 10f, text)
+            c.drawText("FPS " + fpsValue, W - 8f, H - 8f, text)
         }
-
-        if (flash > 0f) {
-            fill.shader = null
-            fill.color = Color.argb((flash * 128f).toInt().coerceIn(0, 255), 255, 84, 112)
-            c.drawRect(0f, 0f, W, H, fill)
-        }
-
         postInvalidateOnAnimation()
-    }
-
-    private inline fun uiZone(c: Canvas, draw: (Canvas) -> Unit) {
-        if (uiMult == 1f) {
-            draw(c)
-            return
-        }
-        c.save()
-        c.scale(uiMult, uiMult, W / 2f, H / 2f)
-        draw(c)
-        c.restore()
     }
 
     private fun update(dt: Float) {
         animTime += dt
-        if (state == State.PLAY) {
+        grawDecreases(dt)
+        if (state == State.PLAY && alive) {
             t += dt
+            xp += dt * 3f
+            giveXp(0f)
             updatePlayer(dt)
             updateCats(dt)
-            updateSpawn(dt)
-            checkCollisions()
+            updateSpawns(dt)
+            updateHunger(dt)
         }
         updateParticles(dt)
         shake = max(0f, shake - dt * 3f)
-        flash = max(0f, flash - dt * 2.5f)
+        flash = max(0f, flash - dt * 2.2f)
     }
+
+    private fun grawDecreases(dt: Float) {
+        if (grace > 0f) grace = max(0f, grace - dt)
+    }
+
+    // ==================== ИГРОК ====================
+    private fun playerCellX(): Int = (px / tilePx).toInt().coerceIn(0, mapW - 1)
+    private fun playerCellY(): Int = (py / tilePx).toInt().coerceIn(0, mapH - 1)
+    private fun cellX(v: Float): Int = (v / tilePx).toInt()
+    private fun cellY(v: Float): Int = (v / tilePx).toInt()
+    private fun solidAt(cx: Int, cy: Int): Boolean {
+        if (cx < 0 || cy < 0 || cx >= mapW || cy >= mapH) return true
+        return map[cy][cx] != FLOOR
+    }
+    private fun solidAtP(x: Float, y: Float): Boolean = solidAt(cellX(x), cellY(y))
 
     private fun updatePlayer(dt: Float) {
-        if (pCooldown > 0f) pCooldown -= dt
-        if (pRecovery > 0f) pRecovery -= dt
-        pSquash = max(0f, pSquash - dt * 4f)
-
-        if (pJumping) {
-            pJT += dt
-            val prog = (pJT / pDur).coerceIn(0f, 1f)
-            val e = easeInOut(prog)
-            px = pFromX + (pToX - pFromX) * e
-            py = pFromY + (pToY - pFromY) * e
-            pz = sin(prog * PI_F) * (70f * scale)
-            if (prog >= 1f) {
-                pJumping = false
-                pz = 0f
-                pSquash = 1f
-                pRecovery = 0.10f
-                sound.land()
-                spawnParticles(px, py, false)
+        val speed = 120f * scale * (1f + upg[1] * 0.06f)
+        var dx = 0f
+        var dy = 0f
+        if (joyOn) {
+            dx = joyDx
+            dy = joyDy
+        } else if (moveTgX >= 0f) {
+            val tx = moveTgX * tilePx + tilePx / 2
+            val ty = moveTgY * tilePx + tilePx / 2
+            val ddx = tx - px
+            val ddy = ty - py
+            val dist = hypot(ddx, ddy)
+            if (dist < 8f) {
+                moveTgX = -1f
+                moveTgY = -1f
+            } else {
+                dx = ddx / dist
+                dy = ddy / dist
             }
-        } else {
-            pz = 0f
         }
+        if (dx != 0f || dy != 0f) {
+            val len = hypot(dx, dy)
+            val nx = dx / len
+            val ny = dy / len
+            val r = tilePx * 0.3f
+            if (!solidAtP(px + nx * speed * dt + if (nx > 0) r else -r, py)) px += nx * speed * dt
+            if (!solidAtP(px, py + ny * speed * dt + if (ny > 0) r else -r)) py += ny * speed * dt
+            if (abs(nx) > 0.2f) lookDir = if (nx > 0) 1 else -1
+        }
+        px = px.coerceIn(tilePx * 0.5f, mapW * tilePx - tilePx * 0.5f)
+        py = py.coerceIn(tilePx * 0.5f, mapH * tilePx - tilePx * 0.5f)
     }
 
-    private fun updateCats(dt: Float) {
-        for (cat in cats) {
-            val dx = px - cat.x
-            val dy = py - cat.y
-            val d = hypot(dx, dy).coerceAtLeast(1f)
-            cat.face = if (dx >= 0f) 1 else -1
-            val sp = cat.speed * if (d < 60f * scale) 0.6f else 1f
-            cat.x += dx / d * sp * dt
-            cat.y += dy / d * sp * dt
+    private fun updateHunger(dt: Float) {
+        val decay = (0.10f - upg[5] * 0.006f).coerceAtLeast(0.03f)
+        hunger = max(-10f, hunger - decay * dt)
+        if (hunger <= 0f) damagePlayer(1.2f * dt)
+    }
 
-            cat.hopT += dt
-            if (cat.hopT >= cat.hopDur) {
-                cat.hopT = 0f
-                cat.hopDur = rand(0.35f, 0.65f)
+    // ==================== МИР / ГЕНЕРАЦИЯ ====================
+    private fun startLevel() {
+        state = State.PLAY
+        alive = true
+        won = false
+        cats.clear()
+        particles.clear()
+        inv.clear()
+        inv.add(ItemStack(IT_PICK_WOOD, 1))
+        inv.add(ItemStack(IT_SHO_WOOD, 1))
+        inv.add(ItemStack(WOOD, 8))
+        sel = -1
+        hp = maxHp()
+        hunger = maxHunger()
+        grace = 4f
+        spawnTimer = 2f
+        gameStartT = 0f
+        goal = 0
+        oreMined = 0
+        scroll = 0
+        craftScroll = 0
+        joyOn = false
+        moveTgX = -1f
+        moveTgY = -1f
+        genWorld()
+        px = mapW * tilePx / 2f
+        py = mapH * tilePx / 2f
+        sound.start()
+    }
+
+    private fun maxHp(): Float = 20f + upg[0] * 4f
+    private fun maxHunger(): Float = 20f + upg[4] * 2f
+
+    private fun genWorld() {
+        val p = java.util.Random((levelIdx * 7919L + levelKind * 104729L))
+        mapW = 46
+        mapH = 34
+        map = Array(mapH) { IntArray(mapW) { FLOOR } }
+        blockDmg = Array(mapH) { FloatArray(mapW) }
+        torchGrid = Array(mapH) { BooleanArray(mapW) }
+        val density = if (levelKind == 0) 0.30f + levelIdx * 0.002f else 0.45f + (levelIdx / 30f) * 0.4f
+        val region = if (levelKind == 0) maxOf(1, 3 - levelIdx / 40) else when (levelIdx) {
+            in 1..10 -> 0
+            in 11..20 -> 1
+            else -> 2
+        }
+        for (cy in 1 until mapH - 1) for (cx in 1 until mapW - 1) {
+            val n = p.nextFloat()
+            if (n < density) map[cy][cx] = STONE
+            else if (n < density + 0.2f && levelKind == 0) map[cy][cx] = DIRT
+            else if (n < density + 0.24f && levelKind == 0) map[cy][cx] = WOOD
+        }
+        val pickOre: (Float) -> Int = { r ->
+            if (levelKind == 0) {
+                if (r < 0.55f) COAL else if (r < 0.8f) IRON else if (r < 0.92f) GOLD else EMERALD
+            } else {
+                when (region) {
+                    0 -> if (r < 0.6f) COAL else IRON
+                    1 -> if (r < 0.35f) IRON else if (r < 0.6f) GOLD else if (r < 0.8f) REDSTONE else LAPIS
+                    else -> if (r < 0.3f) GOLD else if (r < 0.5f) EMERALD else if (r < 0.75f) DIAMOND else OBSIDIAN
+                }
             }
-            val ht = cat.hopT / cat.hopDur
-            cat.z = if (ht < 0.7f) sin((ht / 0.7f) * PI_F) * (26f * scale) else 0f
+        }
+        val oreCount = (mapW * mapH * density * (if (levelKind == 0) 0.09f else 0.22f)).toInt()
+        repeat(oreCount) {
+            val cx = p.nextInt(mapW - 2) + 1
+            val cy = p.nextInt(mapH - 2) + 1
+            if (map[cy][cx] != FLOOR) map[cy][cx] = pickOre(p.nextFloat())
+        }
+        goalNeed = if (levelKind == 0) 14 else 12
+        catCount = if (levelKind == 0) 2 + levelIdx / 20 else 2 + levelIdx / 6
+        for (cx in 0 until mapW) { map[0][cx] = BEDROCK; map[mapH - 1][cx] = BEDROCK }
+        for (cy in 0 until mapH) { map[cy][0] = BEDROCK; map[cy][mapW - 1] = BEDROCK }
+        val cc = mapW / 2
+        val cr = mapH / 2
+        for (cy in cr - 2..cr + 2) for (cx in cc - 2..cc + 2) {
+            if (map[cy][cx] != BEDROCK) map[cy][cx] = FLOOR
         }
     }
 
-    private fun updateSpawn(dt: Float) {
-        spawnInterval = (2.4f - t * 0.045f).coerceIn(0.75f, 2.4f)
-        spawnTimer += dt
-        if (spawnTimer >= spawnInterval) {
-            spawnTimer = 0f
-            if (cats.size < 16) spawnCat()
-        }
-    }
+    // ==================== ДЕЙСТВИЯ ====================
+    private fun handItem(): Int = if (sel in 0 until inv.size) inv[sel].item else 0
 
-    private fun checkCollisions() {
-        if (pJumping && pz > 18f * scale) return
-        val catchR = 26f * scale * 0.9f
-        for (cat in cats) {
-            if (cat.z > 16f * scale) continue
-            if (hypot(cat.x - px, cat.y - py) < catchR) {
-                gameOver()
+    private fun tapOnBoard(sx: Float, sy: Float) {
+        val t = tilePx
+        val camX = if (mapW * t <= W) (W - mapW * t) / 2f else (W / 2f - px).coerceIn(-(mapW * t - W), 0f)
+        val camY = if (mapH * t <= H) (H - mapH * t) / 2f else (H / 2f - py).coerceIn(-(mapH * t - H), 0f)
+        val wx = sx - camX - t / 2
+        val wy = sy - camY - t / 2
+        val cx = cellX(wx)
+        val cy = cellY(wy)
+        if (cx < 0 || cy < 0 || cx >= mapW || cy >= mapH) return
+        val pcx = playerCellX()
+        val pcy = playerCellY()
+        val dist = max(abs(cx - pcx), abs(cy - pcy))
+        if (toolKind(handItem()) == 4 && dist <= 1) {
+            val cat = cats.find { cellX(it.x) == cx && cellY(it.y) == cy }
+            if (cat != null) { hitCat(cat); return }
+        }
+        if (dist > 1) {
+            moveTgX = cx.toFloat()
+            moveTgY = cy.toFloat()
+            return
+        }
+        val block = map[cy][cx]
+        if (block == FLOOR) {
+            val hand = handItem()
+            if (hand == IT_BARR || hand == IT_TORCH) {
+                placeHand(cx, cy, hand)
                 return
             }
+            moveTgX = cx.toFloat()
+            moveTgY = cy.toFloat()
+        } else if (block != BEDROCK) {
+            mineCell(cx, cy)
+        } else {
+            moveTgX = cx.toFloat()
+            moveTgY = cy.toFloat()
         }
     }
 
-    private val PI_F = Math.PI.toFloat()
+    private fun mineCell(cx: Int, cy: Int) {
+        val b = map[cy][cx]
+        if (b == FLOOR || b == BEDROCK) return
+        val rate = mineRate(handItem(), b) * (1f + upg[2] * 0.1f)
+        blockDmg[cy][cx] += rate
+        if (blockDmg[cy][cx] >= blockHardness(b)) {
+            breakBlock(cx, cy)
+            return
+        }
+        sound.tick()
+    }
 
-    private fun rand(a: Float, b: Float): Float = a + Math.random().toFloat() * (b - a)
+    private fun breakBlock(cx: Int, cy: Int) {
+        val b = map[cy][cx]
+        val wx = cx * tilePx + tilePx / 2
+        val wy = cy * tilePx + tilePx / 2
+        blockDmg[cy][cx] = 0f
+        map[cy][cx] = FLOOR
+        spawnBurst(wx, wy, blockColor(b))
+        if (b != BAR) {
+            addItem(b, 1)
+            if (isOre(b)) { oreMined++; giveXp(4f) } else giveXp(1f)
+            goal++
+        } else {
+            addItem(WOOD, 1)
+            giveXp(1f)
+        }
+        sound.breakBlock(isOre(b))
+        if (Math.random() < 0.10) addItem(FOOD_BASE + (Math.random() * 60).toInt().coerceIn(0, 59), 1)
+        checkGoal()
+    }
 
-    private fun easeInOut(x: Float): Float =
-        if (x < 0.5f) 2f * x * x
-        else 1f - Math.pow((-2f * x + 2f).toDouble(), 2.0).toFloat() / 2f
+    private fun placeHand(cx: Int, cy: Int, item: Int) {
+        if (item == IT_BARR) {
+            if (!solidAt(cx, cy)) {
+                map[cy][cx] = BAR
+                blockDmg[cy][cx] = 0f
+                removeItem(item, 1)
+                sound.place()
+            }
+        } else if (item == IT_TORCH) {
+            if (!solidAt(cx, cy)) {
+                torchGrid[cy][cx] = true
+                removeItem(item, 1)
+                sound.place()
+            }
+        }
+    }
 
-    private fun fmt1(v: Float): String = String.format(Locale.US, "%.1f", v)
+    private fun hitCat(cat: Cat) {
+        val dmg = swordDmg(handItem()) + upg[3]
+        cat.hp -= dmg
+        spawnBurst(cat.x, cat.y, 0xFFFF6B81.toInt())
+        sound.hit()
+        if (cat.hp <= 0) killCat(cat)
+    }
+
+    private fun killCat(c: Cat) {
+        cats.remove(c)
+        addItem(FOOD_BASE + (Math.random() * 60).toInt().coerceIn(0, 59), 1)
+        giveXp(3f)
+        grace = max(grace, 60f)
+        sound.meow()
+    }
+
+    private fun checkGoal() {
+        if (alive && goal >= goalNeed) {
+            won = true
+            val bonus = goalNeed * 3
+            giveXp(bonus.toFloat())
+            alive = false
+            state = State.OVER
+            if (levelKind == 0) { if (levelIdx > bestWorld) { bestWorld = levelIdx; prefs.edit().putInt("bestWorld", bestWorld).apply() } }
+            else { if (levelIdx > bestMine) { bestMine = levelIdx; prefs.edit().putInt("bestMine", bestMine).apply() } }
+            sound.over()
+        }
+    }
+
+    // ==================== ИНВЕНТАРЬ ====================
+    private fun addItem(item: Int, count: Int) {
+        if (count <= 0) return
+        for (s in inv) if (s.item == item) { s.count += count; return }
+        if (inv.size < 16) inv.add(ItemStack(item, count))
+    }
+
+    private fun countItem(item: Int): Int = inv.filter { it.item == item }.sumOf { it.count }
+
+    private fun removeItem(item: Int, n: Int): Boolean {
+        var left = n
+        val it = inv.iterator()
+        while (it.hasNext()) {
+            val s = it.next()
+            if (s.item == item) {
+                val take = min(left, s.count)
+                s.count -= take
+                left -= take
+                if (s.count <= 0) it.remove()
+                if (left <= 0) break
+            }
+        }
+        return left <= 0
+    }
+
+    private fun tryConsume(cost: List<Pair<Int, Int>>): Boolean {
+        for ((it, n) in cost) if (countItem(it) < n) return false
+        for ((it, n) in cost) removeItem(it, n)
+        return true
+    }
+
+    private fun craftRecipe(r: Recipe) {
+        if (tryConsume(r.cost)) {
+            addItem(r.result, r.count)
+            giveXp(2f)
+            sound.place()
+        }
+    }
+
+    private fun eatItem(idx: Int) {
+        if (idx !in 0 until inv.size) return
+        val item = inv[idx].item
+        val f = foodOf(item) ?: return
+        hunger = min(maxHunger(), hunger + f.hunger.toFloat())
+        if (f.heal != 0) hp = min(maxHp(), hp + f.heal.toFloat())
+        removeItem(item, 1)
+        sound.eat()
+    }
+
+    private fun giveXp(add: Float) {
+        if (add != 0f) xp += add
+        var leveled = false
+        while (xp >= nextNeed) {
+            xp -= nextNeed
+            level++
+            points++
+            nextNeed = 30f + (level - 1) * 20f
+            leveled = true
+        }
+        if (leveled) {
+            sound.levelUp()
+            saveProgress()
+        }
+    }
+
+    // ==================== КОТЫ ====================
+    private fun updateSpawns(dt: Float) {
+        if (grace > 0f) return
+        if (cats.size >= catCount) return
+        spawnTimer -= dt
+        if (spawnTimer <= 0f) {
+            spawnTimer = rand(2.2f, 4.5f) * (if (levelKind == 0) (1f - levelIdx * 0.003f) else (1f - levelIdx * 0.012f)).coerceAtLeast(0.4f)
+            spawnCat()
+        }
+    }
 
     private fun spawnCat() {
-        if (cats.size >= maxCats) return
-        val edge = (Math.random() * 4).toInt().coerceIn(0, 3)
-        val m = 40f * scale
-        var x: Float
-        var y: Float
+        val t = tilePx
+        var cx = 0
+        var cy = 0
+        val edge = (Math.random() * 4).toInt()
         when (edge) {
-            0 -> { x = rand(fx0, fx1); y = fy0 - m }
-            1 -> { x = fx1 + m; y = rand(fy0, fy1) }
-            2 -> { x = rand(fx0, fx1); y = fy1 + m }
-            else -> { x = fx0 - m; y = rand(fy0, fy1) }
+            0 -> { cx = 1; cy = 1 + (Math.random() * (mapH - 3)).toInt() }
+            1 -> { cx = mapW - 2; cy = 1 + (Math.random() * (mapH - 3)).toInt() }
+            2 -> { cx = 1 + (Math.random() * (mapW - 3)).toInt(); cy = 1 }
+            else -> { cx = 1 + (Math.random() * (mapW - 3)).toInt(); cy = mapH - 2 }
         }
-        val cat = Cat()
-        cat.x = x
-        cat.y = y
-        cat.speed = rand(55f, 85f) * scale * diffSpeed
-        cat.size = rand(0.5f, diffSizeMax)
-        cat.bmp = catBitmaps[(Math.random() * catBitmaps.size).toInt().coerceIn(0, catBitmaps.size - 1)]
-        cat.hopT = rand(0f, 0.4f)
-        cat.hopDur = rand(0.35f, 0.65f)
+        if (solidAt(cx, cy)) return
+        val cat = Cat(cx * t + t / 2, cy * t + t / 2, 4f, 0f, 0f, 1)
         cats.add(cat)
         sound.meow()
     }
 
-    private fun spawnParticles(x: Float, y: Float, danger: Boolean) {
+    private fun updateCats(dt: Float) {
+        val t = tilePx
+        val catSpeed = 62f * scale * (if (levelKind == 0) (1f + levelIdx * 0.006f) else (1f + levelIdx * 0.03f))
+        val chase = grace <= 0f
+        val it = cats.iterator()
+        while (it.hasNext()) {
+            val c = it.next()
+            if (c.calm > 0f) c.calm -= dt
+            val pdx = px - c.x
+            val pdy = py - c.y
+            val dist = hypot(pdx, pdy)
+            if (dist > t * 20f) {
+                it.remove()
+                if (cats.isEmpty()) grace = max(grace, 60f)
+                continue
+            }
+            if (chase && dist > t * 0.4f) {
+                val cpcx = cellX(c.x)
+                val cpcy = cellY(c.y)
+                val pccx = playerCellX()
+                val pccy = playerCellY()
+                val dcx = (pccx - cpcx).coerceIn(-1, 1)
+                val dcy = (pccy - cpcy).coerceIn(-1, 1)
+                var moved = false
+                if (dcx != 0 && !solidAt(cpcx + dcx, cpcy)) {
+                    c.x += dcx * catSpeed * dt
+                    moved = true
+                    c.dir = dcx
+                }
+                if (dcy != 0 && !solidAt(cpcx, cpcy + dcy)) {
+                    c.y += dcy * catSpeed * dt
+                    moved = true
+                }
+                if (!moved) {
+                    val r = if (Math.random() < 0.5) 1 else -1
+                    if (!solidAt(cpcx + r, cpcy)) c.x += r * catSpeed * dt
+                    else if (!solidAt(cpcx, cpcy + r)) c.y += r * catSpeed * dt
+                }
+            } else if (!chase && c.calm <= 0f) {
+                c.x += cos(animTime * 0.7f + c.hp) * catSpeed * 0.4f * dt
+                c.y += sin(animTime * 0.5f + c.hp) * catSpeed * 0.4f * dt
+            }
+            val ccx = cellX(c.x)
+            val ccy = cellY(c.y)
+            for ((dx, dy) in listOf(0 to 1, 0 to -1, 1 to 0, -1 to 0)) {
+                val bx = ccx + dx
+                val by = ccy + dy
+                if (bx in 0 until mapW && by in 0 until mapH && map[by][bx] == BAR) {
+                    blockDmg[by][bx] += 3f * dt
+                    if (blockDmg[by][bx] >= 35f) {
+                        blockDmg[by][bx] = 0f
+                        map[by][bx] = FLOOR
+                        addItem(WOOD, 1)
+                        spawnBurst(bx * t + t / 2, by * t + t / 2, blockColor(BAR))
+                    }
+                    break
+                }
+            }
+            if (dist < t * 0.55f) {
+                c.atCd = max(0f, c.atCd - dt)
+                if (c.atCd <= 0f) {
+                    c.atCd = 0.8f
+                    damagePlayer(4f + levelIdx * 0.03f)
+                    val sd = if (pdx > 0) 1 else -1
+                    px += sd * t * 0.35f
+                    py += if (pdy > 0) t * 0.2f else -t * 0.2f
+                }
+            }
+        }
+    }
+
+    private fun damagePlayer(v: Float) {
+        hp -= v
+        flash = 1f
+        if (hp <= 0f) {
+            hp = 0f
+            alive = false
+            won = false
+            state = State.OVER
+            sound.over()
+            if (vibroOn) vibrate(140)
+        }
+    }
+
+    // ==================== ЧАСТИЦЫ ====================
+    private fun spawnBurst(x: Float, y: Float, color: Int) {
         if (!particlesOn) return
-        val n = if (danger) 18 else 8
-        repeat(n) {
-            val a = rand(0f, 2f * PI_F)
-            val sp = rand(40f, 190f) * scale
-            val p = Particle()
-            p.x = x
-            p.y = y
-            p.vx = cos(a) * sp
-            p.vy = sin(a) * sp * 0.6f - rand(20f, 80f)
-            p.life = rand(0.3f, 0.7f)
-            p.t = 0f
-            p.color = if (danger) 0xFFFF5470.toInt() else 0xFF7BFFB0.toInt()
-            p.size = rand(2f, 5f) * scale
-            particles.add(p)
+        repeat(10) {
+            val a = rand(0f, 2f * Math.PI.toFloat())
+            val sp = rand(30f, 140f) * scale
+            particles.add(Particle(x, y, cos(a) * sp, sin(a) * sp, rand(0.25f, 0.6f), 0f, color, rand(2f, 5f) * scale))
         }
     }
 
@@ -368,339 +991,617 @@ class GameView(context: Context) : View(context) {
         while (it.hasNext()) {
             val p = it.next()
             p.t += dt
-            if (p.t >= p.life) {
-                it.remove()
-                continue
-            }
+            if (p.t >= p.life) { it.remove(); continue }
             p.x += p.vx * dt
             p.y += p.vy * dt
-            p.vy += 260f * dt
+            p.vy += 220f * dt
             p.vx *= 0.98f
         }
     }
 
-    private fun resetPlayer() {
-        px = (fx0 + fx1) / 2f
-        py = fy0 + (fy1 - fy0) * 0.72f
-        pFromX = px
-        pFromY = py
-        pToX = px
-        pToY = py
-        pJumping = false
-        pJT = 0f
-        pz = 0f
-        pRecovery = 0f
-        pCooldown = 0f
-        pSquash = 0f
-        pFace = 1
+    private fun vibrate(ms: Long) {
+        if (!vibroOn) return
+        try {
+            val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+            if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createOneShot(ms, 120))
+            else @Suppress("DEPRECATION") v.vibrate(ms)
+        } catch (e: Exception) {
+        }
     }
 
-    private fun tryJumpTo(tx0: Float, ty0: Float) {
-        if (state != State.PLAY) return
-        if (pJumping || pRecovery > 0f || pCooldown > 0f) return
-        val tx = tx0.coerceIn(fx0, fx1)
-        val ty = ty0.coerceIn(fy0, fy1)
-        pFromX = px
-        pFromY = py
-        pToX = tx
-        pToY = ty
-        pFace = if (tx >= px) 1 else -1
-        pJumping = true
-        pJT = 0f
-        val d = hypot(tx - px, ty - py)
-        pDur = (0.30f + d / 1800f).coerceIn(0.30f, 0.55f)
-        jumps++
-        sound.jump()
-        spawnParticles(px, py, false)
+    private fun rand(a: Float, b: Float): Float = a + Math.random().toFloat() * (b - a)
+
+    private fun abs(v: Float): Float = if (v < 0f) -v else v
+    private fun abs(v: Int): Int = if (v < 0) -v else v
+
+    // ==================== UI HELPERS ====================
+    private inline fun uiZone(c: Canvas, draw: (Canvas) -> Unit) {
+        if (uiMult == 1f) { draw(c); return }
+        c.save()
+        c.scale(uiMult, uiMult, W / 2f, H / 2f)
+        draw(c)
+        c.restore()
     }
 
+    private fun dim(c: Canvas, alpha: Float) {
+        fill.shader = null
+        fill.color = Color.argb((alpha * 255f).toInt().coerceIn(0, 255), 0, 0, 0)
+        c.drawRect(-W, -H, 2 * W, 2 * H, fill)
+    }
+
+    private fun drawCard(c: Canvas, r: RectF) {
+        fill.shader = null
+        fill.color = 0xF00F241A.toInt()
+        c.drawRoundRect(r, 26f * scale, 26f * scale, fill)
+        stroke.color = 0x66FFFFFF.toInt()
+        stroke.strokeWidth = 2f * scale
+        c.drawRoundRect(r, 26f * scale, 26f * scale, stroke)
+    }
+
+    private fun drawRoundBtnBg(c: Canvas, r: RectF) {
+        fill.shader = null
+        fill.color = 0x55264037.toInt()
+        c.drawRoundRect(r, r.height() / 2, r.height() / 2, fill)
+        stroke.color = 0x3388FFC2.toInt()
+        stroke.strokeWidth = 1.5f * scale
+        c.drawRoundRect(r, r.height() / 2, r.height() / 2, stroke)
+    }
+
+    private fun drawButton(c: Canvas, r: RectF, label: String, style: BtnStyle) {
+        val grad = when (style) {
+            BtnStyle.PRIMARY -> intArrayOf(0xFF2E9E5B.toInt(), 0xFF1E6B3E.toInt())
+            BtnStyle.WARN -> intArrayOf(0xFFE0515B.toInt(), 0xFF8E2C33.toInt())
+            BtnStyle.SECONDARY -> intArrayOf(0xFF2C4A3C.toInt(), 0xFF1B3025.toInt())
+        }
+        fill.shader = LinearGradient(r.left, r.top, r.left, r.bottom, grad, null, Shader.TileMode.CLAMP)
+        c.drawRoundRect(r, r.height() / 2, r.height() / 2, fill)
+        fill.shader = null
+        stroke.color = 0x55FFFFFF.toInt()
+        stroke.strokeWidth = 1.5f * scale
+        c.drawRoundRect(r, r.height() / 2, r.height() / 2, stroke)
+        text.color = 0xFFFFFFFF.toInt()
+        text.isFakeBoldText = true
+        text.textAlign = Paint.Align.CENTER
+        text.textSize = 15f * scale
+        c.drawText(label, r.centerX(), r.centerY() + 5f * scale, text)
+        text.isFakeBoldText = false
+    }
+
+    private fun titleText(c: Canvas, s: String, cx: Float, y: Float, size: Float) {
+        titlePaint.textAlign = Paint.Align.CENTER
+        titlePaint.textSize = size
+        titlePaint.isFakeBoldText = true
+        titlePaint.shader = LinearGradient(cx - size * 3, y - size, cx + size * 3, y + size, intArrayOf(0xFFFFD54A.toInt(), 0xFFFF9E3D.toInt()), null, Shader.TileMode.CLAMP)
+        c.drawText(s, cx, y, titlePaint)
+        titlePaint.shader = null
+        titlePaint.isFakeBoldText = false
+    }
+
+    private fun drawBar(c: Canvas, r: RectF, frac: Float, color: Int, bg: Int) {
+        fill.color = bg
+        c.drawRoundRect(r, r.height() / 2, r.height() / 2, fill)
+        if (frac > 0f) {
+            fill.color = color
+            c.drawRoundRect(RectF(r.left, r.top, r.left + r.width() * frac.coerceIn(0f, 1f), r.bottom), r.height() / 2, r.height() / 2, fill)
+        }
+    }
+
+    // ==================== ВВОД ====================
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            onTap(event.x, event.y)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (state == State.PLAY) playDown(event.x, event.y)
+                else uiTap(event.x, event.y)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (state == State.PLAY && joyOn) {
+                    val dx = event.x - joyOx
+                    val dy = event.y - joyOy
+                    val len = hypot(dx, dy)
+                    val maxD = 70f * scale
+                    if (len > 1f) {
+                        val cl = min(len, maxD)
+                        joyDx = dx / len * cl
+                        joyDy = dy / len * cl
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                joyOn = false
+                joyDx = 0f
+                joyDy = 0f
+            }
         }
         return true
     }
 
-    private fun onTap(x: Float, y: Float) {
+    private fun uiTap(x: Float, y: Float) {
         val ux = W / 2f + (x - W / 2f) / uiMult
         val uy = H / 2f + (y - H / 2f) / uiMult
         when (state) {
-            State.MENU -> {
-                val l = menuLayout()
-                if (l.play.contains(ux, uy)) startGame()
-                else if (l.how.contains(ux, uy)) state = State.HOWTO
-                else if (l.settings.contains(ux, uy)) state = State.SETTINGS
-                else if (l.exit.contains(ux, uy)) exitApp()
-                else if (l.mute.contains(ux, uy)) toggleMute()
-            }
-            State.HOWTO -> {
-                if (howtoLayout().back.contains(ux, uy)) state = State.MENU
-            }
+            State.MENU -> tapMenu(ux, uy)
             State.SETTINGS -> settingsTap(ux, uy)
-            State.PLAY -> {
-                val hb = hudButtons()
-                if (hb.pause.contains(ux, uy)) { pauseGame(); return }
-                if (hb.mute.contains(ux, uy)) { toggleMute(); return }
-                tryJumpTo(x, y)
-            }
-            State.PAUSE -> {
-                val l = panelLayout(300f * scale)
-                if (l.b1.contains(ux, uy)) resumeGame()
-                else if (l.b2.contains(ux, uy)) goMenu()
-            }
-            State.OVER -> {
-                val l = panelLayout(440f * scale)
-                if (l.b1.contains(ux, uy)) startGame()
-                else if (l.b2.contains(ux, uy)) goMenu()
+            State.LEVELS -> levelsTap(ux, uy)
+            State.PAUSE -> tapPause(ux, uy)
+            State.INVENTORY -> invTap(ux, uy)
+            State.CRAFT -> craftTap(ux, uy)
+            State.UPGRADE -> upgradeTap(ux, uy)
+            State.OVER -> tapOver(ux, uy)
+            else -> {
             }
         }
     }
 
-    private fun menuLayout(): MenuLayout {
-        val cx = W / 2f
-        val bw = min(W * 0.82f, 360f * scale)
-        val bh = 62f * scale
-        val gap = 16f * scale
-        val catH = 128f * scale
-        val catsCY = H * 0.17f
-        val titleCY = catsCY + catH * 0.5f + 74f * scale
-        val subY = titleCY + 52f * scale
-        val bestY = subY + 40f * scale
-        val playTop = bestY + 46f * scale
-        val play = RectF(cx - bw / 2, playTop, cx + bw / 2, playTop + bh)
-        val how = RectF(cx - bw / 2, playTop + bh + gap, cx + bw / 2, playTop + 2 * bh + gap)
-        val settings = RectF(cx - bw / 2, playTop + 2 * (bh + gap), cx + bw / 2, playTop + 2 * (bh + gap) + bh)
-        val exit = RectF(cx - bw / 2, playTop + 3 * (bh + gap), cx + bw / 2, playTop + 3 * (bh + gap) + bh)
-        val sz = 44f * scale
-        val mute = RectF(W - 16f * scale - sz, 16f * scale, W - 16f * scale, 16f * scale + sz)
-        return MenuLayout(play, how, settings, exit, mute, catsCY, catH, titleCY, subY, bestY)
+    private fun playDown(x: Float, y: Float) {
+        val ux = W / 2f + (x - W / 2f) / uiMult
+        val uy = H / 2f + (y - H / 2f) / uiMult
+        val l = hudLayout()
+        if (l.pause.contains(ux, uy)) { pauseGame(); return }
+        if (l.invBtn.contains(ux, uy)) { state = State.INVENTORY; return }
+        if (l.craftBtn.contains(ux, uy)) { state = State.CRAFT; return }
+        if (l.prokBtn.contains(ux, uy)) { state = State.UPGRADE; return }
+        for (i in 0 until hotbarSize()) if (l.hot[i].contains(ux, uy)) { sel = if (sel == i) -1 else i; return }
+        if (!l.joy.contains(ux, uy)) { tapOnBoard(x, y); return }
+        joyOn = true
+        joyOx = ux
+        joyOy = uy
+        joyDx = 0f
+        joyDy = 0f
     }
 
-    private fun panelLayout(cardH: Float): PanelLayout {
-        val cardW = min(W * 0.86f, 420f * scale)
-        val cx = W / 2f
-        val cy = H / 2f
-        val card = RectF(cx - cardW / 2, cy - cardH / 2, cx + cardW / 2, cy + cardH / 2)
-        val bw = cardW * 0.74f
-        val bh = 58f * scale
-        val gap = 14f * scale
-        val b2 = RectF(cx - bw / 2, card.bottom - 24f * scale - bh, cx + bw / 2, card.bottom - 24f * scale)
-        val b1 = RectF(cx - bw / 2, b2.top - gap - bh, cx + bw / 2, b2.top - gap)
-        return PanelLayout(card, b1, b2)
+    private fun hotbarSize(): Int = 6
+
+    private fun enterScreen(s: State) {
+        state = s
     }
 
-    private fun howtoLayout(): HowLayout {
-        val cardW = min(W * 0.90f, 470f * scale)
-        val cardH = min(H * 0.84f, 620f * scale)
-        val cx = W / 2f
-        val cy = H / 2f
-        val card = RectF(cx - cardW / 2, cy - cardH / 2, cx + cardW / 2, cy + cardH / 2)
-        val bw = cardW * 0.62f
-        val bh = 56f * scale
-        val back = RectF(cx - bw / 2, card.bottom - 24f * scale - bh, cx + bw / 2, card.bottom - 24f * scale)
-        return HowLayout(card, back)
+    // ==================== РАСКЛАДКИ ====================
+    private data class HudLayout(
+        val pause: RectF, val joy: RectF, val invBtn: RectF, val craftBtn: RectF,
+        val prokBtn: RectF, val hot: Array<RectF>
+    )
+
+    private fun hudLayout(): HudLayout {
+        val s = scale
+        val bw = min(W * 0.23f, 108f * s)
+        val bh = 44f * s
+        val btnY = H - 86f * s
+        val invBtn = RectF(W / 2f - bw * 1.5f, btnY, W / 2f - bw * 0.5f, btnY + bh)
+        val craftBtn = RectF(W / 2f - bw * 0.5f, btnY, W / 2f + bw * 0.5f, btnY + bh)
+        val prokBtn = RectF(W / 2f + bw * 0.5f, btnY, W / 2f + bw * 1.5f, btnY + bh)
+        val pz = 40f * s
+        val pause = RectF(W - 12f * s - pz, 12f * s, W - 12f * s, 12f * s + pz)
+        val joy = RectF(0f, H * 0.45f, W * 0.38f, H)
+        val hot = Array(hotbarSize()) { i ->
+            val hs = 54f * s
+            val gap = 8f * s
+            RectF(W - (hotbarSize() - i) * (hs + gap), btnY - 12f * s - hs, W - (hotbarSize() - i - 1) * (hs + gap) - gap, btnY - 12f * s)
+        }
+        return HudLayout(pause, joy, invBtn, craftBtn, prokBtn, hot)
     }
 
-    private fun hudButtons(): HudButtons {
-        val pad = 14f * scale
-        val sz = 46f * scale
-        val gap = 8f * scale
-        val pause = RectF(W - pad - sz, pad, W - pad, pad + sz)
-        val mute = RectF(W - pad - sz * 2 - gap, pad, W - pad - sz - gap, pad + sz)
-        return HudButtons(mute, pause)
+    private data class MenuUi(val play: RectF, val worlds: RectF, val settings: RectF, val exit: RectF, val mute: RectF, val titleY: Float, val subY: Float, val infoY: Float)
+    private fun menuUi(): MenuUi {
+        val s = scale
+        val bw = min(W * 0.8f, 340f * s)
+        val bh = 58f * s
+        val gap = 12f * s
+        val startY = H * 0.24f
+        val play = RectF(W / 2f - bw / 2, startY, W / 2f + bw / 2, startY + bh)
+        val worlds = RectF(W / 2f - bw / 2, startY + bh + gap, W / 2f + bw / 2, startY + 2 * bh + gap)
+        val settings = RectF(W / 2f - bw / 2, startY + 2 * (bh + gap), W / 2f + bw / 2, startY + 3 * (bh + gap))
+        val exit = RectF(W / 2f - bw / 2, startY + 3 * (bh + gap), W / 2f + bw / 2, startY + 4 * (bh + gap))
+        val sz = 40f * s
+        val mute = RectF(W - 14f * s - sz, 14f * s, W - 14f * s, 14f * s + sz)
+        return MenuUi(play, worlds, settings, exit, mute, startY - 70f * s, startY - 34f * s, H - 28f * s)
     }
 
-    private fun drawBackground(c: Canvas) {
-        fill.color = Color.WHITE
-        fill.shader = bgShader
-        c.drawRect(0f, 0f, W, H, fill)
-        fill.shader = glowShader
-        c.drawRect(0f, 0f, W, H, fill)
+    private fun settingsCard(): RectF {
+        val cw = min(W * 0.92f, 420f * scale)
+        val ch = min(H * 0.92f, 680f * scale)
+        return RectF(W / 2f - cw / 2, H / 2f - ch / 2, W / 2f + cw / 2, H / 2f + ch / 2)
+    }
+
+    private fun levelsCard(): RectF {
+        val cw = min(W * 0.94f, 460f * scale)
+        val ch = min(H * 0.92f, 640f * scale)
+        return RectF(W / 2f - cw / 2, H / 2f - ch / 2, W / 2f + cw / 2, H / 2f + ch / 2)
+    }
+
+
+    // ==================== ОТРИСОВКА МИРА ====================
+    private fun drawWorld(c: Canvas) {
+        val t = tilePx
+        val camX = if (mapW * t <= W) (W - mapW * t) / 2f else (W / 2f - px).coerceIn(-(mapW * t - W), 0f)
+        val camY = if (mapH * t <= H) (H - mapH * t) / 2f else (H / 2f - py).coerceIn(-(mapH * t - H), 0f)
+        val step = (W / t / 2 + 2).toInt()
+        val stepY = (H / t / 2 + 2).toInt()
+        val pcx = playerCellX()
+        val pcy = playerCellY()
+        for (cy in (pcy - stepY).coerceAtLeast(0)..(pcy + stepY).coerceAtMost(mapH - 1)) {
+            for (cx in (pcx - step).coerceAtLeast(0)..(pcx + step).coerceAtMost(mapW - 1)) {
+                val sx = camX + cx * t
+                val sy = camY + cy * t
+                if (sx > W || sy > H || sx + t < 0 || sy + t < 0) continue
+                val b = map[cy][cx]
+                val tex = tileTex[b]
+                if (tex != null) c.drawBitmap(tex, null, RectF(sx, sy, sx + t, sy + t), fill)
+                else {
+                    fill.color = blockColor(b)
+                    c.drawRect(sx, sy, sx + t, sy + t, fill)
+                }
+                if (torchGrid[cy][cx]) {
+                    val f = sin(animTime * 5f + cx) * 2f * scale
+                    fill.color = 0xFFFFB74D.toInt()
+                    c.drawCircle(sx + t / 2, sy + t / 2, 8f * scale + f, fill)
+                    fill.color = 0xFFFFF59D.toInt()
+                    c.drawCircle(sx + t / 2, sy + t / 2, 4f * scale + f * 0.4f, fill)
+                }
+                if (blockDmg[cy][cx] > 0f) {
+                    val frac = (blockDmg[cy][cx] / blockHardness(b)).coerceIn(0f, 1f)
+                    fill.color = Color.argb((frac * 140f).toInt().coerceIn(0, 255), 0, 0, 0)
+                    c.drawRect(sx, sy, sx + t, sy + t, fill)
+                }
+            }
+        }
+        for (cat in cats) drawCat(c, cat, camX, camY)
+        drawPlayer(c, camX, camY)
+        drawParticlesWorld(c, camX, camY)
+    }
+
+    private fun drawPlayer(c: Canvas, camX: Float, camY: Float) {
+        val t = tilePx
+        val sx = px + camX
+        val sy = py + camY
         fill.shader = null
-
-        fill.color = 0xBF061A10.toInt()
-        for (i in 0 until 7) {
-            val x = (i / 7f) * W + sin(animTime * 0.3f + i) * 14f * scale
-            val r = (70f + (i % 3) * 44f) * scale
-            c.drawCircle(x, -20f * scale, r, fill)
-        }
-
-        for (i in 0 until 26) {
-            val seed = i * 97.13f
-            val rawX = (sin(seed) * 0.5f + 0.5f) * W + sin(animTime * 0.5f + i) * 22f * scale
-            val fx = ((rawX % W) + W) % W
-            val fy = (cos(seed * 1.7f) * 0.5f + 0.5f) * (H * 0.8f) + sin(animTime * 0.7f + i * 2f) * 16f * scale
-            val a = 0.15f + 0.25f * (0.5f + 0.5f * sin(animTime * 1.5f + i))
-            fill.color = Color.argb((a * 255).toInt().coerceIn(0, 255), 150, 255, 190)
-            c.drawCircle(fx, fy, 1.8f * scale, fill)
+        fill.color = 0x44000000.toInt()
+        c.drawOval(RectF(sx - t * 0.34f, sy + t * 0.2f, sx + t * 0.34f, sy + t * 0.44f), fill)
+        fill.color = 0xFF35B25E.toInt()
+        c.drawRect(sx - t * 0.2f, sy - t * 0.28f, sx + t * 0.2f, sy + t * 0.16f, fill)
+        fill.color = 0xFF3E5FB5.toInt()
+        c.drawRect(sx - t * 0.2f, sy - t * 0.1f, sx + t * 0.2f, sy + t * 0.16f, fill)
+        fill.color = 0xFFE8B48C.toInt()
+        c.drawRect(sx - t * 0.17f, sy - t * 0.54f, sx + t * 0.17f, sy - t * 0.2f, fill)
+        fill.color = 0xFF6E4B2C.toInt()
+        c.drawRect(sx - t * 0.17f, sy - t * 0.54f, sx + t * 0.17f, sy - t * 0.44f, fill)
+        fill.color = 0xFF1F1F1F.toInt()
+        if (lookDir >= 0) {
+            c.drawRect(sx + t * 0.05f, sy - t * 0.42f, sx + t * 0.11f, sy - t * 0.36f, fill)
+        } else {
+            c.drawRect(sx - t * 0.11f, sy - t * 0.42f, sx - t * 0.05f, sy - t * 0.36f, fill)
         }
     }
 
-    private fun drawShadow(c: Canvas, x: Float, y: Float, rx: Float, alpha: Float) {
-        fill.shader = null
-        fill.color = Color.argb((alpha * 255f).toInt().coerceIn(0, 255), 0, 0, 0)
-        c.drawOval(RectF(x - rx, y - rx * 0.42f, x + rx, y + rx * 0.42f), fill)
+    private fun drawCat(c: Canvas, cat: Cat, camX: Float, camY: Float) {
+        val t = tilePx
+        if (catBitmaps.isEmpty()) return
+        val bmp = catBitmaps[((cat.hp.toInt() % catBitmaps.size) + catBitmaps.size) % catBitmaps.size]
+        val sx = cat.x + camX
+        val sy = cat.y + camY
+        val bob = sin(animTime * 7f + cat.hp) * 3f * scale
+        drawSprite(c, bmp, sx, sy + bob, t * 0.78f, cat.dir < 0)
+        if (cat.hp < 3.99f) {
+            drawBar(
+                c, RectF(sx - t * 0.3f, sy - t * 0.62f, sx + t * 0.3f, sy - t * 0.62f + 4f * scale),
+                cat.hp / 4f, 0xFFFF5470.toInt(), 0x66000000.toInt()
+            )
+        }
     }
 
     private fun drawSprite(c: Canvas, bmp: Bitmap, cx: Float, cy: Float, targetH: Float, flip: Boolean) {
-        val w = targetH * bmp.width / bmp.height.toFloat()
-        c.save()
-        c.translate(cx, cy)
-        if (flip) c.scale(-1f, 1f)
-        c.drawBitmap(bmp, null, RectF(-w / 2f, -targetH / 2f, w / 2f, targetH / 2f), fill)
-        c.restore()
+        val w = bmp.width
+        val h = bmp.height
+        val th = targetH
+        val tw = th * w / h
+        val top = cy - th / 2
+        val src = android.graphics.Rect(0, 0, w, h)
+        if (flip) {
+            c.drawBitmap(bmp, src, RectF(cx + tw / 2, top, cx - tw / 2, top + th), fill)
+        } else {
+            c.drawBitmap(bmp, src, RectF(cx - tw / 2, top, cx + tw / 2, top + th), fill)
+        }
     }
 
-    private fun drawCat(c: Canvas, cat: Cat) {
-        val baseR = 26f * scale
-        val r = baseR * (cat.size / 0.6f)
-        val hop = cat.z
-        val gy = cat.y
-        val dy = gy - hop
-        val shR = r * (1f - (hop / (60f * scale)).coerceIn(0f, 0.5f))
-        drawShadow(c, cat.x, gy + r * 0.15f, shR * 0.9f, 0.35f - (hop / (120f * scale)).coerceIn(0f, 0.2f))
-
-        val bmp = cat.bmp
-        if (bmp == null) {
-            fill.color = 0xFFC8A06A.toInt()
-            c.drawCircle(cat.x, dy, r * 0.7f, fill)
-            return
-        }
-        val w = r * 2.4f
-        val h = w * bmp.height / bmp.width.toFloat()
-        val rot = sin((cat.hopT / cat.hopDur) * PI_F) * 0.12f * cat.face
-        c.save()
-        c.translate(cat.x, dy)
-        c.rotate(Math.toDegrees(rot.toDouble()).toFloat())
-        c.scale(cat.face.toFloat(), 1f)
-        c.drawBitmap(bmp, null, RectF(-w / 2f, -h * 0.62f, w / 2f, -h * 0.62f + h), fill)
-        c.restore()
-    }
-
-    private fun drawPlayer(c: Canvas) {
-        val r = 20f * scale
-        val hop = pz
-        val dy = py - hop
-        val prog = if (pDur > 0f) (pJT / pDur).coerceIn(0f, 1f) else 0f
-        val jumpArc = if (pJumping) sin(prog * PI_F) else 0f
-        val sx = 1f + 0.18f * jumpArc - pSquash * 0.16f
-        val sy = 1f + 0.22f * pSquash - 0.10f * jumpArc
-        val shR = r * (1f + 0.15f * pSquash) * (1f - (hop / (120f * scale)).coerceIn(0f, 0.45f))
-        drawShadow(c, px, py + r * 0.15f, shR, 0.4f - (hop / (200f * scale)).coerceIn(0f, 0.22f))
-
-        c.save()
-        c.translate(px, dy)
-        c.scale(sx * pFace, sy)
-
-        val bodyGrad = LinearGradient(
-            0f, -r * 1.2f, 0f, r * 0.3f,
-            0xFFD8FAFF.toInt(), 0xFF4FB7FF.toInt(), Shader.TileMode.CLAMP
-        )
-        fill.shader = bodyGrad
-        c.drawRoundRect(-r * 0.8f, -r * 1.0f, r * 0.8f, r * 0.55f, r * 0.6f, r * 0.6f, fill)
-        fill.shader = null
-        stroke.color = 0x8C0A283C.toInt()
-        stroke.strokeWidth = max(2f, r * 0.12f)
-        c.drawRoundRect(-r * 0.8f, -r * 1.0f, r * 0.8f, r * 0.55f, r * 0.6f, r * 0.6f, stroke)
-
-        val earPath = Path()
-        for (ex in floatArrayOf(-0.5f, 0.5f)) {
-            earPath.reset()
-            earPath.moveTo(ex * r - r * 0.28f, -r * 0.9f)
-            earPath.lineTo(ex * r + r * 0.02f, -r * 1.5f)
-            earPath.lineTo(ex * r + r * 0.28f, -r * 0.85f)
-            earPath.close()
-            fill.color = 0xFF4FB7FF.toInt()
-            c.drawPath(earPath, fill)
-            c.drawPath(earPath, stroke)
-        }
-
-        fill.color = 0xFF0A2233.toInt()
-        for (ex in floatArrayOf(-0.34f, 0.34f)) {
-            c.drawOval(RectF(ex * r - r * 0.13f, -r * 0.61f, ex * r + r * 0.13f, -r * 0.23f), fill)
-        }
-        fill.color = 0xE6FFFFFF.toInt()
-        for (ex in floatArrayOf(-0.30f, 0.38f)) {
-            c.drawCircle(ex * r, -r * 0.50f, r * 0.05f, fill)
-        }
-        fill.color = Color.argb(90, 255, 120, 150)
-        for (ex in floatArrayOf(-0.55f, 0.55f)) {
-            c.drawOval(RectF(ex * r - r * 0.16f, -r * 0.28f, ex * r + r * 0.16f, -r * 0.08f), fill)
-        }
-        fill.color = 0xFFFF5470.toInt()
-        c.drawRoundRect(-r * 0.7f, -r * 0.05f, r * 0.7f, r * 0.29f, r * 0.16f, r * 0.16f, fill)
-        val scarf = Path()
-        scarf.moveTo(-r * 0.2f, r * 0.1f)
-        scarf.lineTo(-r * 0.5f, r * 0.7f)
-        scarf.lineTo(-r * 0.15f, r * 0.6f)
-        scarf.close()
-        c.drawPath(scarf, fill)
-
-        c.restore()
-    }
-
-    private fun drawParticles(c: Canvas) {
-        if (!particlesOn) return
+    private fun drawParticlesWorld(c: Canvas, camX: Float, camY: Float) {
         fill.shader = null
         for (p in particles) {
             val a = 1f - p.t / p.life
             fill.color = Color.argb((a * 255f).toInt().coerceIn(0, 255), Color.red(p.color), Color.green(p.color), Color.blue(p.color))
-            c.drawCircle(p.x, p.y, p.size * (0.6f + a * 0.6f), fill)
+            c.drawCircle(p.x + camX, p.y + camY, p.size * a, fill)
         }
     }
 
-    private fun drawWorld(c: Canvas) {
-        val order = cats.sortedBy { it.y }
-        var playerDrawn = false
-        for (cat in order) {
-            if (!playerDrawn && cat.y > py) {
-                drawPlayer(c)
-                playerDrawn = true
+    // ==================== HUD ====================
+    private fun drawHud(c: Canvas) {
+        val s = scale
+        val l = hudLayout()
+        text.textAlign = Paint.Align.LEFT
+        text.color = 0xFFFFFFFF.toInt()
+        text.isFakeBoldText = true
+        text.textSize = 14f * s
+        c.drawText("Ур. " + level + "  ●" + points, 12f * s, 26f * s, text)
+        text.isFakeBoldText = false
+        drawBar(c, RectF(12f * s, 32f * s, 12f * s + 150f * s, 38f * s), xp / nextNeed, 0xFFB39DDB.toInt(), 0x66000000.toInt())
+
+        drawIcons(c, 12f * s, 48f * s, "♥", "♥♥♥♥♥", hp / maxHp(), 0xFFFF5470.toInt())
+        drawIcons(c, 12f * s, 68f * s, "🍗", "████████", hunger / maxHunger(), 0xFFFFA726.toInt())
+
+        text.textAlign = Paint.Align.RIGHT
+        text.color = 0xFFFFFFFF.toInt()
+        text.textSize = 14f * s
+        c.drawText((if (levelKind == 0) "Мир " else "Шахта ") + levelIdx, W - 12f * s, 26f * s, text)
+        val gf = (goal.toFloat() / goalNeed).coerceIn(0f, 1f)
+        drawBar(c, RectF(W - 162f * s, 32f * s, W - 12f * s, 38f * s), gf, 0xFFFFD54A.toInt(), 0x66000000.toInt())
+        text.textAlign = Paint.Align.RIGHT
+        text.color = 0xFFFFD54A.toInt()
+        text.textSize = 12f * s
+        c.drawText("Цель: " + goal + "/" + goalNeed, W - 12f * s, 52f * s, text)
+
+        if (grace > 0f) {
+            val sec = (grace.toInt() % 60).toString().padStart(2, '0')
+            val mm = (grace.toInt() / 60).toString()
+            text.textAlign = Paint.Align.CENTER
+            text.isFakeBoldText = true
+            text.color = 0xFF7BFFB0.toInt()
+            text.textSize = 22f * s
+            c.drawText("СВОБОДЕН  " + mm + ":" + sec, W / 2f, 92f * s, text)
+            text.isFakeBoldText = false
+        }
+
+        drawJoystick(c, l)
+        if (sel in 0 until inv.size) {
+            text.textAlign = Paint.Align.CENTER
+            text.textSize = 12f * s
+            text.color = 0xFFFFFFFF.toInt()
+            c.drawText(itemName(inv[sel].item) + (if (isFood(inv[sel].item)) "  [Съесть → в рюкзаке]" else ""), W / 2f, l.craftBtn.bottom + 16f * s, text)
+        }
+        drawHotbar(c, l)
+        drawButton(c, l.invBtn, "Сумка", BtnStyle.SECONDARY)
+        drawButton(c, l.craftBtn, "Крафт", BtnStyle.SECONDARY)
+        drawButton(c, l.prokBtn, "Прокачка", BtnStyle.SECONDARY)
+        drawRoundBtnBg(c, l.pause)
+        drawPauseIcon(c, l.pause)
+    }
+
+    private fun drawIcons(c: Canvas, x: Float, y: Float, icon: String, slots: String, frac: Float, color: Int) {
+        text.textAlign = Paint.Align.LEFT
+        text.textSize = 13f * scale
+        text.color = 0x22000000.toInt()
+        c.drawText(slots, x, y, text)
+        text.color = color
+        val filled = frac.coerceIn(0f, 1f)
+        c.drawText(slots, x, y, text)
+        val w = text.measureText(slots)
+        fill.shader = null
+        fill.color = color
+        c.drawRect(x, y - 9f * scale, x + w * filled, y - 4f * scale, fill)
+        text.color = 0xFFFFFFFF.toInt()
+        c.drawText(icon, x, y - 2f * scale, text)
+    }
+
+    private fun drawJoystick(c: Canvas, l: HudLayout) {
+        val r = 40f * scale
+        val bx = l.joy.left + 70f * scale
+        val by = l.joy.bottom - 70f * scale
+        fill.shader = null
+        fill.color = 0x33264037.toInt()
+        c.drawCircle(bx, by, r, fill)
+        if (joyOn) {
+            fill.color = 0x6688FFC2.toInt()
+            c.drawCircle(bx + joyDx, by + joyDy, r * 0.55f, fill)
+        } else {
+            fill.color = 0x2288FFC2.toInt()
+            c.drawCircle(bx, by, r * 0.55f, fill)
+        }
+    }
+
+    private fun drawHotbar(c: Canvas, l: HudLayout) {
+        val s = scale
+        for (i in 0 until hotbarSize()) {
+            val r = l.hot[i]
+            fill.shader = null
+            fill.color = if (sel == i) 0x664FC98A.toInt() else 0x55264037.toInt()
+            c.drawRoundRect(r, 10f * s, 10f * s, fill)
+            val idx = i
+            if (idx < inv.size) {
+                drawItemIcon(c, r.centerX(), r.centerY(), inv[idx].item)
+                text.textAlign = Paint.Align.RIGHT
+                text.textSize = 10f * s
+                text.color = 0xFFFFFFFF.toInt()
+                c.drawText(inv[idx].count.toString(), r.right - 4f * s, r.bottom - 4f * s, text)
             }
-            drawCat(c, cat)
         }
-        if (!playerDrawn) drawPlayer(c)
-        drawParticles(c)
     }
 
-    private enum class SType { TOGGLE, SLIDER, CYCLER, ACTION }
-    private class SettingRow(
-        val label: String,
-        val type: SType,
-        val pref: String = "",
-        val options: Array<String> = emptyArray()
+    private fun drawItemIcon(c: Canvas, cx: Float, cy: Float, item: Int) {
+        val s = scale
+        val r = min(20f * s, 20f * s)
+        fill.shader = null
+        fill.color = itemColor(item)
+        val rect = RectF(cx - r, cy - r, cx + r, cy + r)
+        c.drawRoundRect(rect, 5f * s, 5f * s, fill)
+        stroke.color = 0x44000000.toInt()
+        stroke.strokeWidth = 1f
+        c.drawRoundRect(rect, 5f * s, 5f * s, stroke)
+        text.textAlign = Paint.Align.CENTER
+        text.color = if (Color.luminance(itemColor(item)) > 0.5f) 0xFF1A1A1A.toInt() else 0xFFFFFFFF.toInt()
+        text.isFakeBoldText = true
+        text.textSize = 15f * s
+        c.drawText(itemGlyph(item), cx, cy + 5f * s, text)
+        text.isFakeBoldText = false
+    }
+
+    private fun drawPauseIcon(c: Canvas, r: RectF) {
+        fill.shader = null
+        fill.color = 0xFFFFFFFF.toInt()
+        val w = r.width() * 0.28f
+        val h = r.height() * 0.4f
+        c.drawRect(r.centerX() - w - r.width() * 0.06f, r.centerY() - h / 2, r.centerX() - r.width() * 0.06f, r.centerY() + h / 2, fill)
+        c.drawRect(r.centerX() + r.width() * 0.06f, r.centerY() - h / 2, r.centerX() + w + r.width() * 0.06f, r.centerY() + h / 2, fill)
+    }
+
+    private fun drawSpeaker(c: Canvas, r: RectF, m: Boolean) {
+        fill.shader = null
+        fill.color = 0xFFFFFFFF.toInt()
+        c.drawRect(r.left + r.width() * 0.18f, r.centerY() - r.height() * 0.12f, r.left + r.width() * 0.34f, r.centerY() + r.height() * 0.12f, fill)
+        val p = android.graphics.Path()
+        p.moveTo(r.left + r.width() * 0.24f, r.centerY() - r.height() * 0.2f)
+        p.lineTo(r.left + r.width() * 0.44f, r.centerY() - r.height() * 0.34f)
+        p.lineTo(r.left + r.width() * 0.44f, r.centerY() + r.height() * 0.34f)
+        p.lineTo(r.left + r.width() * 0.24f, r.centerY() + r.height() * 0.2f)
+        p.close()
+        c.drawPath(p, fill)
+        if (!m) {
+            stroke.color = 0xFFFFFFFF.toInt()
+            stroke.strokeWidth = 2.5f * scale
+            c.drawArc(RectF(r.left + r.width() * 0.3f, r.centerY() - r.height() * 0.35f, r.left + r.width() * 0.62f, r.centerY() + r.height() * 0.35f), -50f, 100f, false, stroke)
+        } else {
+            stroke.color = 0xFFFF5470.toInt()
+            stroke.strokeWidth = 3f * scale
+            c.drawLine(r.left + r.width() * 0.45f, r.centerY() - r.height() * 0.3f, r.right - r.width() * 0.15f, r.centerY() + r.height() * 0.3f, stroke)
+            c.drawLine(r.left + r.width() * 0.45f, r.centerY() + r.height() * 0.3f, r.right - r.width() * 0.15f, r.centerY() - r.height() * 0.3f, stroke)
+        }
+    }
+
+    private fun drawBackground(c: Canvas) {
+        fill.shader = LinearGradient(0f, 0f, 0f, H, intArrayOf(0xFF0A2016.toInt(), 0xFF0B2418.toInt(), 0xFF061009.toInt()), null, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, W, H, fill)
+        fill.shader = null
+    }
+
+
+    // ==================== ЭКРАН МЕНЮ ====================
+    private fun drawMenu(c: Canvas) {
+        val s = scale
+        val l = menuUi()
+        val slot = min(W * 0.26f, 130f * s)
+        for (i in 0 until 3) {
+            val cx = W / 2f + (i - 1) * slot
+            val bob = sin(animTime * 2.2f + i * 1.3f) * 8f * s
+            val bmp = if (catBitmaps.isEmpty()) null else catBitmaps[(i * 3) % catBitmaps.size]
+            if (bmp != null) drawSprite(c, bmp, cx, l.subY - 46f * s + bob, 92f * s, i == 1)
+        }
+        titleText(c, "Побег от Тилкайо", W / 2f, l.titleY, 34f * s)
+        text.textAlign = Paint.Align.CENTER
+        text.color = 0xCCEAF7EF.toInt()
+        text.textSize = 14f * s
+        c.drawText("Выживание • добыча • постройка", W / 2f, l.subY, text)
+
+        drawButton(c, l.play, "Играть", BtnStyle.PRIMARY)
+        drawButton(c, l.worlds, "Миры и шахты (100 / 30)", BtnStyle.SECONDARY)
+        drawButton(c, l.settings, "Настройки", BtnStyle.SECONDARY)
+        drawButton(c, l.exit, "Выход", BtnStyle.SECONDARY)
+        drawRoundBtnBg(c, l.mute)
+        drawSpeaker(c, l.mute, muted)
+
+        text.textAlign = Paint.Align.CENTER
+        text.color = 0x99FFFFFF.toInt()
+        text.textSize = 12f * s
+        c.drawText("Уровень " + level + "  •  Мир " + bestWorld + "  •  Шахта " + bestMine, W / 2f, l.infoY, text)
+    }
+
+    private fun tapMenu(x: Float, y: Float) {
+        val l = menuUi()
+        if (l.play.contains(x, y)) { levelKind = 0; levelIdx = worldSel; startLevel() }
+        else if (l.worlds.contains(x, y)) { state = State.LEVELS; prevState = State.MENU }
+        else if (l.settings.contains(x, y)) { state = State.SETTINGS; prevState = State.MENU }
+        else if (l.exit.contains(x, y)) exitApp()
+        else if (l.mute.contains(x, y)) toggleMute()
+    }
+
+    // ==================== МИРЫ И ШАХТЫ ====================
+    private data class LevelsUi(
+        val lw: RectF, val rw: RectF, val lm: RectF, val rm: RectF,
+        val pw: RectF, val pm: RectF, val back: RectF, val wY: Float, val mY: Float
     )
 
-    private fun defaultBool(key: String): Boolean = when (key) {
-        "vibro", "fps" -> false
-        else -> true
+    private fun levelsUi(): LevelsUi {
+        val card = levelsCard()
+        val s = scale
+        val aw = 46f * s
+        val y1 = card.top + 92f * s
+        val y2 = card.top + 200f * s
+        val lw = RectF(card.left + 20f * s, y1, card.left + 20f * s + aw, y1 + 42f * s)
+        val rw = RectF(card.right - 20f * s - aw, y1, card.right - 20f * s, y1 + 42f * s)
+        val lm = RectF(card.left + 20f * s, y2, card.left + 20f * s + aw, y2 + 42f * s)
+        val rm = RectF(card.right - 20f * s - aw, y2, card.right - 20f * s, y2 + 42f * s)
+        val bw = min(card.width() * 0.72f, 230f * s)
+        val bh = 48f * s
+        val pw = RectF(card.centerX() - bw / 2, card.bottom - 180f * s, card.centerX() + bw / 2, card.bottom - 180f * s + bh)
+        val pm = RectF(card.centerX() - bw / 2, card.bottom - 180f * s + bh + 10f * s, card.centerX() + bw / 2, card.bottom - 180f * s + 2 * bh + 10f * s)
+        val back = RectF(card.centerX() - bw / 2, card.bottom - 24f * s - bh, card.centerX() + bw / 2, card.bottom - 24f * s)
+        return LevelsUi(lw, rw, lm, rm, pw, pm, back, y1, y2)
     }
 
-    private fun pBool(key: String): Boolean = prefs.getBoolean(key, defaultBool(key))
+    private fun drawLevels(c: Canvas) {
+        dim(c, 0.55f)
+        val card = levelsCard()
+        val u = levelsUi()
+        drawCard(c, card)
+        val s = scale
+        titleText(c, "Миры и шахты", W / 2f, card.top + 44f * s, 20f * s)
 
-    private fun defaultInt(key: String): Int = when (key) {
-        "uiScale", "diff", "density" -> 1
-        "musicVol" -> 70
-        "sfxVol" -> 80
-        else -> 0
+        text.textAlign = Paint.Align.LEFT
+        text.color = 0xFFFFFFFF.toInt()
+        text.isFakeBoldText = true
+        text.textSize = 15f * s
+        c.drawText("🌍 Мир " + worldSel + " / 100", card.left + 80f * s, u.wY + 28f * s, text)
+        c.drawText("⛏ Шахта " + mineSel + " / 30", card.left + 80f * s, u.mY + 28f * s, text)
+        text.isFakeBoldText = false
+        text.textSize = 12f * s
+        text.color = 0x99FFFFFF.toInt()
+        c.drawText(if (levelKind == 0) "Рекорд: мир " + bestWorld else "Рекорд: шахта " + bestMine, card.left + 80f * s, u.wY + 44f * s, text)
+        c.drawText("Чем глубже — тем лучше руды", card.left + 80f * s, u.mY + 44f * s, text)
+        text.color = 0xFFFFFFFF.toInt()
+
+        drawRoundBtnBg(c, u.lw); drawRoundBtnBg(c, u.rw); drawRoundBtnBg(c, u.lm); drawRoundBtnBg(c, u.rm)
+        text.textAlign = Paint.Align.CENTER
+        text.textSize = 16f * s
+        c.drawText("◀", u.lw.centerX(), u.lw.centerY() + 6f * s, text)
+        c.drawText("▶", u.rw.centerX(), u.rw.centerY() + 6f * s, text)
+        c.drawText("◀", u.lm.centerX(), u.lm.centerY() + 6f * s, text)
+        c.drawText("▶", u.rm.centerX(), u.rm.centerY() + 6f * s, text)
+
+        drawButton(c, u.pw, "Играть Мир " + worldSel, BtnStyle.PRIMARY)
+        drawButton(c, u.pm, "Играть Шахту " + mineSel, BtnStyle.PRIMARY)
+        drawButton(c, u.back, "Назад", BtnStyle.SECONDARY)
     }
 
-    private fun pInt(key: String, def: Int = defaultInt(key)): Int = prefs.getInt(key, def)
+    private fun levelsTap(x: Float, y: Float) {
+        val u = levelsUi()
+        if (u.lw.contains(x, y)) { worldSel = if (worldSel == 1) 100 else worldSel - 1 }
+        else if (u.rw.contains(x, y)) { worldSel = if (worldSel == 100) 1 else worldSel + 1 }
+        else if (u.lm.contains(x, y)) { mineSel = if (mineSel == 1) 30 else mineSel - 1 }
+        else if (u.rm.contains(x, y)) { mineSel = if (mineSel == 30) 1 else mineSel + 1 }
+        else if (u.pw.contains(x, y)) { levelKind = 0; levelIdx = worldSel; startLevel() }
+        else if (u.pm.contains(x, y)) { levelKind = 1; levelIdx = mineSel; startLevel() }
+        else if (u.back.contains(x, y)) state = prevState
+    }
+
+
+    // ==================== НАСТРОЙКИ ====================
+    private class SettingRow(val label: String, val type: SType, val pref: String = "", val options: Array<String> = emptyArray())
+
+    private fun defaultBool2(key: String): Boolean = when (key) { "vibro", "fps" -> false; else -> true }
+    private fun pBool(key: String): Boolean = prefs.getBoolean(key, defaultBool2(key))
+    private fun defaultInt2(key: String): Int = when (key) {
+        "uiScale" -> 1; "orient" -> 0; "musicVol" -> 70; "sfxVol" -> 80; else -> 0
+    }
+    private fun pInt(key: String): Int = prefs.getInt(key, defaultInt2(key))
 
     private fun settingRows(): List<SettingRow> = listOf(
         SettingRow("Музыка", SType.TOGGLE, "musicOn"),
         SettingRow("Громкость музыки", SType.SLIDER, "musicVol"),
         SettingRow("Звуки", SType.TOGGLE, "sfxOn"),
         SettingRow("Громкость звуков", SType.SLIDER, "sfxVol"),
-        SettingRow("Сложность", SType.CYCLER, "diff", arrayOf("Легко", "Нормально", "Сложно", "Кошмар")),
         SettingRow("Размер интерфейса", SType.CYCLER, "uiScale", arrayOf("Мелкий", "Средний", "Крупный")),
-        SettingRow("Плотность котиков", SType.CYCLER, "density", arrayOf("Низкая", "Средняя", "Высокая")),
+        SettingRow("Ориентация", SType.CYCLER, "orient", arrayOf("Авто", "Портрет", "Ландшафт")),
         SettingRow("Частицы", SType.TOGGLE, "particles"),
         SettingRow("Тряска экрана", SType.TOGGLE, "shake"),
         SettingRow("Вибрация", SType.TOGGLE, "vibro"),
         SettingRow("Счётчик FPS", SType.TOGGLE, "fps"),
-        SettingRow("Сбросить рекорд", SType.ACTION, "reset"),
-        SettingRow("Назад в меню", SType.ACTION, "back")
+        SettingRow("Сброс прогресса", SType.ACTION, "reset"),
+        SettingRow("Назад", SType.ACTION, "back")
     )
 
     private fun settingValueText(r: SettingRow): String = when (r.type) {
@@ -710,16 +1611,10 @@ class GameView(context: Context) : View(context) {
         SType.ACTION -> ""
     }
 
-    private fun settingsCard(): RectF {
-        val cardW = min(W * 0.92f, 440f * scale)
-        val cardH = min(H * 0.92f, 720f * scale)
-        return RectF(W / 2f - cardW / 2, H / 2f - cardH / 2, W / 2f + cardW / 2, H / 2f + cardH / 2)
-    }
-
     private fun settingsRowsArea(): Pair<Float, Float> {
         val card = settingsCard()
-        val top = card.top + 64f * scale
-        val rowH = (card.bottom - top - 20f * scale) / settingRows().size
+        val top = card.top + 62f * scale
+        val rowH = (card.bottom - top - 18f * scale) / settingRows().size
         return top to rowH
     }
 
@@ -727,40 +1622,33 @@ class GameView(context: Context) : View(context) {
         dim(c, 0.55f)
         val card = settingsCard()
         drawCard(c, card)
-        text.isFakeBoldText = true
-        text.color = 0xFFEAF7EF.toInt()
-        text.textAlign = Paint.Align.CENTER
-        text.textSize = 20f * scale
-        c.drawText("Настройки", W / 2f, card.top + 42f * scale, text)
-        text.isFakeBoldText = false
-
+        titleText(c, "Настройки", W / 2f, card.top + 42f * scale, 20f * scale)
         val rows = settingRows()
         val (top, rowH) = settingsRowsArea()
+        val s = scale
         for (i in rows.indices) {
-            val rect = RectF(
-                card.left + 16f * scale, top + i * rowH, card.right - 16f * scale,
-                top + (i + 1) * rowH - 3f * scale
-            )
-            drawSettingRow(c, rect, rows[i])
+            val r = RectF(card.left + 14f * s, top + i * rowH, card.right - 14f * s, top + (i + 1) * rowH - 3f * s)
+            drawSettingRow(c, r, rows[i])
         }
     }
 
-    private fun drawSettingRow(c: Canvas, r: RectF, s: SettingRow) {
+    private fun drawSettingRow(c: Canvas, r: RectF, sr: SettingRow) {
+        val s = scale
         text.textAlign = Paint.Align.LEFT
-        text.textSize = 13f * scale
+        text.textSize = 12.5f * s
         text.isFakeBoldText = false
-        text.color = if (s.type == SType.ACTION) 0xFFA9E3C4.toInt() else 0xFFEAF7EF.toInt()
+        text.color = if (sr.type == SType.ACTION) 0xFFA9E3C4.toInt() else 0xFFEAF7EF.toInt()
         stroke.color = 0x14FFFFFF.toInt()
         stroke.strokeWidth = 1f
         c.drawLine(r.left, r.bottom, r.right, r.bottom, stroke)
-
-        when (s.type) {
+        when (sr.type) {
             SType.TOGGLE -> {
-                c.drawText(s.label, r.left + 4f * scale, r.centerY() + 5f * scale, text)
-                val on = pBool(s.pref)
-                val pw = 56f * scale
-                val ph = 30f * scale
+                c.drawText(sr.label, r.left + 4f * s, r.centerY() + 5f * s, text)
+                val on = pBool(sr.pref)
+                val pw = 54f * s
+                val ph = 28f * s
                 val pill = RectF(r.right - pw, r.centerY() - ph / 2, r.right, r.centerY() + ph / 2)
+                fill.shader = null
                 fill.color = if (on) 0xFF34C759.toInt() else 0xFF3A4A41.toInt()
                 c.drawRoundRect(pill, ph / 2, ph / 2, fill)
                 val knobX = if (on) pill.right - ph * 0.8f else pill.left + ph * 0.2f
@@ -768,34 +1656,35 @@ class GameView(context: Context) : View(context) {
                 c.drawCircle(knobX, pill.centerY(), ph * 0.3f, fill)
             }
             SType.SLIDER -> {
-                val v = pInt(s.pref).coerceIn(0, 100) / 100f
-                c.drawText(s.label + "  " + (v * 100).toInt() + "%", r.left + 4f * scale, r.top + 15f * scale, text)
-                val track = RectF(r.left + 4f * scale, r.top + 21f * scale, r.right - 4f * scale, r.top + 27f * scale)
+                val v = pInt(sr.pref).coerceIn(0, 100) / 100f
+                c.drawText(sr.label + "  " + (v * 100).toInt() + "%", r.left + 4f * s, r.top + 14f * s, text)
+                val track = RectF(r.left + 4f * s, r.top + 20f * s, r.right - 4f * s, r.top + 26f * s)
+                fill.shader = null
                 fill.color = 0xFF26473A.toInt()
-                c.drawRoundRect(track, 3f * scale, 3f * scale, fill)
+                c.drawRoundRect(track, 3f * s, 3f * s, fill)
                 val fillW = track.width() * v
                 fill.color = 0xFF4FC98A.toInt()
-                c.drawRoundRect(RectF(track.left, track.top, track.left + fillW, track.bottom), 3f * scale, 3f * scale, fill)
+                c.drawRoundRect(RectF(track.left, track.top, track.left + fillW, track.bottom), 3f * s, 3f * s, fill)
                 fill.color = 0xFFFFFFFF.toInt()
-                c.drawCircle(track.left + fillW, track.centerY(), 7f * scale, fill)
+                c.drawCircle(track.left + fillW, track.centerY(), 7f * s, fill)
             }
             SType.CYCLER -> {
-                c.drawText(s.label, r.left + 4f * scale, r.centerY() + 5f * scale, text)
-                val txt = settingValueText(s)
+                c.drawText(sr.label, r.left + 4f * s, r.centerY() + 5f * s, text)
+                val txt = settingValueText(sr)
                 text.color = 0xFFFFD54A.toInt()
                 text.textAlign = Paint.Align.RIGHT
-                text.textSize = 13f * scale
-                c.drawText(txt, r.right - 38f * scale, r.centerY() + 5f * scale, text)
+                text.textSize = 12.5f * s
+                c.drawText(txt, r.right - 36f * s, r.centerY() + 5f * s, text)
                 text.textAlign = Paint.Align.LEFT
                 text.color = 0xFFEAF7EF.toInt()
-                text.textSize = 15f * scale
-                c.drawText("◀", r.right - 30f * scale, r.centerY() + 5f * scale, text)
-                c.drawText("▶", r.right - 12f * scale, r.centerY() + 5f * scale, text)
+                text.textSize = 15f * s
+                c.drawText("◀", r.right - 30f * s, r.centerY() + 5f * s, text)
+                c.drawText("▶", r.right - 12f * s, r.centerY() + 5f * s, text)
             }
             SType.ACTION -> {
                 text.isFakeBoldText = true
                 text.textAlign = Paint.Align.CENTER
-                c.drawText(s.label, W / 2f, r.centerY() + 5f * scale, text)
+                c.drawText(sr.label, W / 2f, r.centerY() + 5f * s, text)
                 text.textAlign = Paint.Align.LEFT
                 text.isFakeBoldText = false
             }
@@ -806,41 +1695,51 @@ class GameView(context: Context) : View(context) {
         val card = settingsCard()
         val (top, rowH) = settingsRowsArea()
         val rows = settingRows()
+        val s = scale
         for (i in rows.indices) {
-            val rect = RectF(
-                card.left + 16f * scale, top + i * rowH, card.right - 16f * scale,
-                top + (i + 1) * rowH - 3f * scale
-            )
-            if (rect.contains(x, y)) {
-                onSettingTap(rows[i], rect, x)
+            val r = RectF(card.left + 14f * s, top + i * rowH, card.right - 14f * s, top + (i + 1) * rowH - 3f * s)
+            if (r.contains(x, y)) {
+                onSettingTap(rows[i], r, x)
                 return
             }
         }
     }
 
-    private fun onSettingTap(s: SettingRow, rect: RectF, x: Float) {
-        when (s.type) {
-            SType.TOGGLE -> prefs.edit().putBoolean(s.pref, !pBool(s.pref)).apply()
+    private fun onSettingTap(sr: SettingRow, rect: RectF, x: Float) {
+        when (sr.type) {
+            SType.TOGGLE -> prefs.edit().putBoolean(sr.pref, !pBool(sr.pref)).apply()
             SType.SLIDER -> {
                 val frac = ((x - rect.left) / rect.width()).coerceIn(0f, 1f)
-                prefs.edit().putInt(s.pref, (frac * 100).toInt()).apply()
+                prefs.edit().putInt(sr.pref, (frac * 100).toInt()).apply()
             }
             SType.CYCLER -> {
-                val size = s.options.size
-                val idx = pInt(s.pref).coerceIn(0, size - 1)
+                val size = sr.options.size
+                val idx = pInt(sr.pref).coerceIn(0, size - 1)
                 val step = if (x < rect.centerX()) -1 else 1
-                val next = ((idx + step) % size + size) % size
-                prefs.edit().putInt(s.pref, next).apply()
+                prefs.edit().putInt(sr.pref, ((idx + step) % size + size) % size).apply()
             }
-            SType.ACTION -> when (s.pref) {
-                "reset" -> {
-                    best = 0f
-                    prefs.edit().remove("best").apply()
-                }
-                "back" -> state = State.MENU
+            SType.ACTION -> when (sr.pref) {
+                "reset" -> resetProgress()
+                "back" -> state = prevState
             }
         }
         applySettings()
+    }
+
+    private fun resetProgress() {
+        level = 1
+        xp = 0f
+        points = 0
+        nextNeed = 30f
+        for (i in 0..5) upg[i] = 0
+        bestWorld = 1
+        bestMine = 1
+        prefs.edit()
+            .putInt("level", 1).putFloat("xp", 0f).putInt("points", 0)
+            .putInt("upg0", 0).putInt("upg1", 0).putInt("upg2", 0)
+            .putInt("upg3", 0).putInt("upg4", 0).putInt("upg5", 0)
+            .putInt("bestWorld", 1).putInt("bestMine", 1)
+            .apply()
     }
 
     private fun applySettings() {
@@ -849,383 +1748,375 @@ class GameView(context: Context) : View(context) {
         sfxOn = prefs.getBoolean("sfxOn", true)
         musicVol = prefs.getInt("musicVol", 70).coerceIn(0, 100)
         sfxVol = prefs.getInt("sfxVol", 80).coerceIn(0, 100)
-        diff = prefs.getInt("diff", 1).coerceIn(0, 3)
-        density = prefs.getInt("density", 1).coerceIn(0, 2)
         particlesOn = prefs.getBoolean("particles", true)
         shakeOn = prefs.getBoolean("shake", true)
         vibroOn = prefs.getBoolean("vibro", false)
         fpsOn = prefs.getBoolean("fps", false)
+        orient = prefs.getInt("orient", 0).coerceIn(0, 2)
         sound.setMusic(musicOn, musicVol / 100f)
         sound.setSfx(sfxOn, sfxVol / 100f)
+        applyOrient()
     }
 
-    private fun vibrate(ms: Long) {
-        try {
-            val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
-            if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createOneShot(ms, 120))
-            else @Suppress("DEPRECATION") v.vibrate(ms)
-        } catch (e: Exception) {
+
+    // ==================== ИНВЕНТАРЬ ====================
+    private var won = false
+    private var craftScroll = 0
+
+    private fun invSlotRects(): List<RectF> {
+        val card = levelsCard()
+        val s = scale
+        val cols = 8
+        val gap = 6f * s
+        val slot = (card.width() - 20f * s - (cols - 1) * gap) / cols
+        val x0 = card.left + 10f * s
+        val y0 = card.top + 64f * s
+        return (0 until 16).map { i ->
+            val cx = i % cols
+            val cy = i / cols
+            RectF(x0 + cx * (slot + gap) / (if (true) 1 else 1), y0 + cy * (slot + gap), x0 + cx * (slot + gap) + slot, y0 + cy * (slot + gap) + slot)
         }
     }
 
-    private fun drawMenu(c: Canvas) {
-        val l = menuLayout()
-        val slot = min(W * 0.28f, 140f * scale)
-        for (i in 0 until 3) {
-            val cx = W / 2f + (i - 1) * slot
-            val bob = sin(animTime * 2.2f + i * 1.3f) * 10f * scale
-            val bmp = if (i == 1) bmpB else bmpA
-            if (bmp != null) drawSprite(c, bmp, cx, l.catsCY + bob, l.catH, i == 1)
-        }
-        drawTitle(c, "Побег от Тилкайо", W / 2f, l.titleCY, min(W * 0.10f, 80f * scale))
-        text.isFakeBoldText = false
-        text.color = 0xCCEAF7EF.toInt()
-        drawTextCenteredFit(c, "Кликай, чтобы прыгать и убегать от прыгучих котиков", W / 2f, l.subY, 18f * scale, 0.9f)
-        text.isFakeBoldText = true
-        text.color = 0xFFFFD54A.toInt()
-        drawTextCenteredFit(c, "Рекорд: " + fmt1(best) + " с", W / 2f, l.bestY, 18f * scale, 0.9f)
-        drawButton(c, l.play, "Играть", BtnStyle.PRIMARY)
-        drawButton(c, l.how, "Как играть", BtnStyle.SECONDARY)
-        drawButton(c, l.settings, "Настройки", BtnStyle.SECONDARY)
-        drawButton(c, l.exit, "Выход", BtnStyle.SECONDARY)
-        drawRoundButtonBg(c, l.mute)
-        drawSpeaker(c, l.mute, muted)
-    }
-
-    private fun drawHowTo(c: Canvas) {
+    private fun drawInv(c: Canvas) {
         dim(c, 0.55f)
-        val l = howtoLayout()
-        drawCard(c, l.card)
-        text.textAlign = Paint.Align.CENTER
-        text.isFakeBoldText = true
-        text.color = 0xFF7BFFB0.toInt()
-        text.textSize = 34f * scale
-        c.drawText("Как играть", l.card.centerX(), l.card.top + 66f * scale, text)
-        val left = l.card.left + 34f * scale
-        val maxW = l.card.width() - 68f * scale
-        val top = l.card.top + 118f * scale
-        val items = listOf(
-            "Ты — маленький бегун. Тилкайо прыгают и охотятся на тебя.",
-            "Тап по полю — бегун прыгает в это место.",
-            "Пока ты в воздухе — котики тебя не ловят.",
-            "Не приземляйся прямо на Тилкайо и не стой на месте.",
-            "Продержись как можно дольше — время и есть твой счёт!"
+        val card = levelsCard()
+        drawCard(c, card)
+        val s = scale
+        titleText(c, "Сумка", W / 2f, card.top + 44f * s, 20f * s)
+        val slots = invSlotRects()
+        for (i in 0 until 16) {
+            val r = slots[i]
+            fill.shader = null
+            fill.color = if (i == sel) 0x664FC98A.toInt() else 0x55264037.toInt()
+            c.drawRoundRect(r, 8f * s, 8f * s, fill)
+            if (i < inv.size) {
+                drawItemIcon(c, r.centerX(), r.centerY(), inv[i].item)
+                text.textAlign = Paint.Align.RIGHT
+                text.textSize = 9f * s
+                text.color = 0xFFFFFFFF.toInt()
+                c.drawText(inv[i].count.toString(), r.right - 4f * s, r.bottom - 4f * s, text)
+            }
+        }
+        val y = card.top + 64f * s + 2f * (invSlotRects()[0].height() + 6f * s)
+        text.textAlign = Paint.Align.LEFT
+        text.color = 0xFFFFFFFF.toInt()
+        text.textSize = 13f * s
+        if (sel in 0 until inv.size) {
+            val it = inv[sel]
+            c.drawText(itemName(it.item) + " × " + it.count, card.left + 16f * s, y + 6f * s, text)
+            if (isFood(it.item)) {
+                val f = foodOf(it.item)
+                if (f != null) {
+                    text.color = 0x99FFFFFF.toInt()
+                    text.textSize = 11f * s
+                    c.drawText("Сытость +" + f.hunger + "   Здоровье " + (if (f.heal >= 0) "+" else "") + f.heal, card.left + 16f * s, y + 24f * s, text)
+                }
+            }
+        } else {
+            c.drawText("Выбери предмет", card.left + 16f * s, y + 6f * s, text)
+        }
+        val bw = min(card.width() * 0.3f, 110f * s)
+        val bh = 42f * s
+        val by = card.bottom - 64f * s
+        val eat = RectF(card.left + 16f * s, by, card.left + 16f * s + bw, by + bh)
+        val drop = RectF(card.centerX() - bw / 2, by, card.centerX() + bw / 2, by + bh)
+        val back = RectF(card.right - 16f * s - bw, by, card.right - 16f * s, by + bh)
+        if (sel in 0 until inv.size && isFood(inv[sel].item)) drawButton(c, eat, "Съесть", BtnStyle.PRIMARY)
+        else drawButton(c, eat, "—", BtnStyle.SECONDARY)
+        drawButton(c, drop, "Скинуть", BtnStyle.WARN)
+        drawButton(c, back, "Назад", BtnStyle.SECONDARY)
+        storeRects = InvRects(eat, drop, back, y)
+    }
+
+    private class InvRects(val eat: RectF, val drop: RectF, val back: RectF, val infoY: Float)
+    private var storeRects: InvRects? = null
+
+    private fun invUi(): InvRects {
+        val card = levelsCard()
+        val s = scale
+        val bw = min(card.width() * 0.3f, 110f * s)
+        val bh = 42f * s
+        val by = card.bottom - 64f * s
+        return InvRects(
+            RectF(card.left + 16f * s, by, card.left + 16f * s + bw, by + bh),
+            RectF(card.centerX() - bw / 2, by, card.centerX() + bw / 2, by + bh),
+            RectF(card.right - 16f * s - bw, by, card.right - 16f * s, by + bh),
+            card.top + 64f * s + 2f * (invSlotRects()[0].height() + 6f * s)
         )
-        drawBullets(c, items, left, top, maxW, 16f * scale)
-        drawButton(c, l.back, "Понятно", BtnStyle.PRIMARY)
     }
 
-    private fun drawHud(c: Canvas) {
-        val pad = 14f * scale
-        drawStat(c, pad, pad, fmt1(t), "СЕКУНД", 0xFF7BFFB0.toInt())
-        drawStat(c, pad, pad + 52f * scale, fmt1(best), "РЕКОРД", 0xFFFFD54A.toInt())
-        drawStat(c, pad, H - pad - 46f * scale, jumps.toString(), "ПРЫЖКОВ", 0xFFEAF7EF.toInt())
-        val hb = hudButtons()
-        drawRoundButtonBg(c, hb.mute)
-        drawSpeaker(c, hb.mute, muted)
-        drawRoundButtonBg(c, hb.pause)
-        drawPauseIcon(c, hb.pause)
+    private fun invTap(x: Float, y: Float) {
+        val slots = invSlotRects()
+        for (i in 0 until 16) if (slots[i].contains(x, y)) { sel = if (i < inv.size) i else sel; return }
+        val u = invUi()
+        if (sel in 0 until inv.size) {
+            if (isFood(inv[sel].item) && u.eat.contains(x, y)) { eatItem(sel); return }
+            if (u.drop.contains(x, y)) { removeItem(inv[sel].item, 1); if (sel >= inv.size) sel = inv.size - 1; return }
+        }
+        if (u.back.contains(x, y)) {
+            state = if (prevState != State.PAUSE) State.PLAY else State.PAUSE
+        }
     }
 
-    private fun drawPause(c: Canvas) {
-        dim(c, 0.5f)
-        val l = panelLayout(300f * scale)
-        drawCard(c, l.card)
+    // ==================== КРАФТ ====================
+    private fun craftRowsArea(): Pair<Float, Float> {
+        val card = levelsCard()
+        val s = scale
+        val top = card.top + 74f * s
+        val rowH = ((card.bottom - 24f * s) - top) / 5f
+        return top to rowH
+    }
+
+    private fun drawCraft(c: Canvas) {
+        dim(c, 0.55f)
+        val card = levelsCard()
+        drawCard(c, card)
+        val s = scale
+        titleText(c, "Крафт", W / 2f, card.top + 44f * s, 20f * s)
+        val (top, rowH) = craftRowsArea()
+        val pages = (recipes.size + 4) / 5
+        craftScroll = craftScroll.coerceIn(0, pages - 1)
+        for (i in 0 until 5) {
+            val idx = craftScroll * 5 + i
+            if (idx >= recipes.size) break
+            val rp = recipes[idx]
+            val r = RectF(card.left + 12f * s, top + i * rowH, card.right - 12f * s, top + (i + 1) * rowH - 4f * s)
+            fill.shader = null
+            fill.color = 0x55264037.toInt()
+            c.drawRoundRect(r, 12f * s, 12f * s, fill)
+            text.textAlign = Paint.Align.LEFT
+            text.textSize = 13f * s
+            text.color = 0xFFFFFFFF.toInt()
+            c.drawText(rp.name, r.left + 12f * s, r.top + 16f * s, text)
+            text.textSize = 10f * s
+            text.color = 0x99FFFFFF.toInt()
+            val costTxt = rp.cost.joinToString("  ") { (it, n) -> n.toString() + "× " + itemName(it) }
+            c.drawText(costTxt, r.left + 12f * s, r.top + 32f * s, text)
+            val can = rp.cost.all { (it, n) -> countItem(it) >= n }
+            val cb = RectF(r.right - (60f * s + 8f * s), r.top + 8f * s, r.right - 8f * s, r.bottom - 8f * s)
+            drawButton(c, cb, if (can) "✔" else "…", if (can) BtnStyle.PRIMARY else BtnStyle.SECONDARY)
+        }
+        // пагинация
         text.textAlign = Paint.Align.CENTER
-        text.isFakeBoldText = true
-        text.textSize = 38f * scale
-        text.color = 0xFFFFD54A.toInt()
-        c.drawText("Пауза", l.card.centerX(), l.card.top + 84f * scale, text)
-        text.isFakeBoldText = false
-        text.textSize = 16f * scale
-        text.color = 0xCCEAF7EF.toInt()
-        c.drawText("Отдышись немного.", l.card.centerX(), l.card.top + 120f * scale, text)
-        drawButton(c, l.b1, "Продолжить", BtnStyle.PRIMARY)
-        drawButton(c, l.b2, "В меню", BtnStyle.SECONDARY)
+        text.textSize = 12f * s
+        text.color = 0xFFFFFFFF.toInt()
+        c.drawText("" + (craftScroll + 1) + "/" + pages, W / 2f, card.bottom - 10f * s, text)
+        val up = RectF(W / 2f - 90f * s, card.bottom - 22f * s, W / 2f - 30f * s, card.bottom - 2f * s)
+        val down = RectF(W / 2f + 30f * s, card.bottom - 22f * s, W / 2f + 90f * s, card.bottom - 2f * s)
+        drawRoundBtnBg(c, up); drawRoundBtnBg(c, down)
+        c.drawText("▲", up.centerX(), up.centerY() + 5f * s, text)
+        c.drawText("▼", down.centerX(), down.centerY() + 5f * s, text)
+        storeCraft = CraftRects(up, down)
+    }
+
+    private class CraftRects(val up: RectF, val down: RectF)
+    private var storeCraft: CraftRects? = null
+
+    private fun craftUi(): CraftRects {
+        val card = levelsCard()
+        val s = scale
+        return CraftRects(
+            RectF(W / 2f - 90f * s, card.bottom - 22f * s, W / 2f - 30f * s, card.bottom - 2f * s),
+            RectF(W / 2f + 30f * s, card.bottom - 22f * s, W / 2f + 90f * s, card.bottom - 2f * s)
+        )
+    }
+
+    private fun craftTap(x: Float, y: Float) {
+        val card = levelsCard()
+        val s = scale
+        val (top, rowH) = craftRowsArea()
+        for (i in 0 until 5) {
+            val idx = craftScroll * 5 + i
+            if (idx >= recipes.size) break
+            val r = RectF(card.left + 12f * s, top + i * rowH, card.right - 12f * s, top + (i + 1) * rowH - 4f * s)
+            val cb = RectF(r.right - (60f * s + 8f * s), r.top + 8f * s, r.right - 8f * s, r.bottom - 8f * s)
+            if (cb.contains(x, y)) { craftRecipe(recipes[idx]); return }
+        }
+        val u = craftUi()
+        val pages = (recipes.size + 4) / 5
+        if (u.up.contains(x, y)) craftScroll = (craftScroll - 1 + pages) % pages
+        else if (u.down.contains(x, y)) craftScroll = (craftScroll + 1) % pages
+        else if (x > card.left && x < card.right && y > top && y < card.bottom - 26f * s) { /* внутри — ничего */ }
+        else state = State.PLAY
+    }
+
+    // ==================== ПРОКАЧКА ====================
+    private fun upgradeRowsArea(): Pair<Float, Float> {
+        val card = levelsCard()
+        val s = scale
+        val top = card.top + 96f * s
+        val rowH = ((card.bottom - 26f * s) - top) / 6f
+        return top to rowH
+    }
+
+    private fun drawUpgrade(c: Canvas) {
+        dim(c, 0.55f)
+        val card = levelsCard()
+        drawCard(c, card)
+        val s = scale
+        titleText(c, "Прокачка", W / 2f, card.top + 44f * s, 20f * s)
+        text.textAlign = Paint.Align.LEFT
+        text.textSize = 13f * s
+        text.color = 0xFFFFFFFF.toInt()
+        c.drawText("Уровень " + level + "   Очков: " + points, card.left + 16f * s, card.top + 70f * s, text)
+        drawBar(c, RectF(card.left + 16f * s, card.top + 78f * s, card.left + 200f * s, card.top + 84f * s), xp / nextNeed, 0xFFB39DDB.toInt(), 0x66000000.toInt())
+        val names = arrayOf("Здоровье +4", "Скорость +6%", "Сила добычи +10%", "Урон меча +1", "Сытость +2", "Медленный голод")
+        val (top, rowH) = upgradeRowsArea()
+        for (i in 0 until 6) {
+            val r = RectF(card.left + 12f * s, top + i * rowH, card.right - 12f * s, top + (i + 1) * rowH - 4f * s)
+            fill.shader = null
+            fill.color = 0x55264037.toInt()
+            c.drawRoundRect(r, 12f * s, 12f * s, fill)
+            text.textAlign = Paint.Align.LEFT
+            text.textSize = 12.5f * s
+            text.color = 0xFFFFFFFF.toInt()
+            c.drawText(names[i] + "  [" + upg[i] + "]", r.left + 12f * s, r.top + 18f * s, text)
+            text.textSize = 10f * s
+            text.color = 0x99FFFFFF.toInt()
+            c.drawText(upgDesc(i), r.left + 12f * s, r.top + 33f * s, text)
+            val cb = RectF(r.right - (46f * s + 8f * s), r.top + 8f * s, r.right - 8f * s, r.bottom - 8f * s)
+            drawButton(c, cb, if (points > 0 && upg[i] < 10) "Куп" else "MAX", if (points > 0 && upg[i] < 10) BtnStyle.PRIMARY else BtnStyle.SECONDARY)
+        }
+        val back = RectF(card.centerX() - 90f * s, card.bottom - 120f * s, card.centerX() + 90f * s, card.bottom - 120f * s + 40f * s)
+        drawButton(c, back, "Назад", BtnStyle.SECONDARY)
+        storeUpgBack = back
+    }
+
+    private fun upgDesc(i: Int): String = when (i) {
+        0 -> "Максимум здоровья"
+        1 -> "Скорость бега"
+        2 -> "Скорость добычи"
+        3 -> "Урон по котам"
+        4 -> "Максимум сытости"
+        else -> "Голод падает медленнее"
+    }
+
+    private var storeUpgBack: RectF? = null
+
+    private fun upgradeTap(x: Float, y: Float) {
+        val (top, rowH) = upgradeRowsArea()
+        val card = levelsCard()
+        val s = scale
+        for (i in 0 until 6) {
+            val r = RectF(card.left + 12f * s, top + i * rowH, card.right - 12f * s, top + (i + 1) * rowH - 4f * s)
+            val cb = RectF(r.right - (46f * s + 8f * s), r.top + 8f * s, r.right - 8f * s, r.bottom - 8f * s)
+            if (cb.contains(x, y) && points > 0 && upg[i] < 10) {
+                upg[i]++
+                points--
+                prefs.edit().putInt("upg$i", upg[i]).apply()
+                saveProgress()
+                sound.place()
+                return
+            }
+        }
+        val back = storeUpgBack
+        if (back != null && back.contains(x, y)) state = State.PLAY
+    }
+
+    private fun saveProgress() {
+        prefs.edit().putInt("level", level).putFloat("xp", xp).putInt("points", points).apply()
+    }
+
+    // ==================== ПАУЗА / КОНЕЦ ====================
+    private fun drawPause(c: Canvas) {
+        dim(c, 0.6f)
+        val card = levelsCard()
+        drawCard(c, card)
+        val s = scale
+        titleText(c, "Пауза", W / 2f, card.top + 60f * s, 22f * s)
+        text.textAlign = Paint.Align.CENTER
+        text.color = 0xFFEAF7EF.toInt()
+        text.textSize = 13f * s
+        c.drawText("Мир/Шахта " + levelIdx + " • Уровень " + level, W / 2f, card.centerY() - 60f * s, text)
+        val bw = min(card.width() * 0.7f, 240f * s)
+        val bh = 50f * s
+        val b1 = RectF(card.centerX() - bw / 2, card.centerY() - 20f * s, card.centerX() + bw / 2, card.centerY() - 20f * s + bh)
+        val b2 = RectF(card.centerX() - bw / 2, b1.bottom + 12f * s, card.centerX() + bw / 2, b1.bottom + 12f * s + bh)
+        val b3 = RectF(card.centerX() - bw / 2, b2.bottom + 12f * s, card.centerX() + bw / 2, b2.bottom + 12f * s + bh)
+        drawButton(c, b1, "Продолжить", BtnStyle.PRIMARY)
+        drawButton(c, b2, "Настройки", BtnStyle.SECONDARY)
+        drawButton(c, b3, "В меню", BtnStyle.SECONDARY)
+        storePause = PauseRects(b1, b2, b3)
+    }
+
+    private class PauseRects(val b1: RectF, val b2: RectF, val b3: RectF)
+    private var storePause: PauseRects? = null
+
+    private fun pauseUi(): PauseRects {
+        val card = levelsCard()
+        val s = scale
+        val bw = min(card.width() * 0.7f, 240f * s)
+        val bh = 50f * s
+        val b1 = RectF(card.centerX() - bw / 2, card.centerY() - 20f * s, card.centerX() + bw / 2, card.centerY() - 20f * s + bh)
+        val b2 = RectF(card.centerX() - bw / 2, b1.bottom + 12f * s, card.centerX() + bw / 2, b1.bottom + 12f * s + bh)
+        val b3 = RectF(card.centerX() - bw / 2, b2.bottom + 12f * s, card.centerX() + bw / 2, b2.bottom + 12f * s + bh)
+        return PauseRects(b1, b2, b3)
+    }
+
+    private fun tapPause(x: Float, y: Float) {
+        val u = pauseUi()
+        if (u.b1.contains(x, y)) resumeGame()
+        else if (u.b2.contains(x, y)) { prevState = State.PAUSE; state = State.SETTINGS }
+        else if (u.b3.contains(x, y)) goMenu()
     }
 
     private fun drawOver(c: Canvas) {
-        dim(c, 0.5f)
-        val l = panelLayout(440f * scale)
-        drawCard(c, l.card)
-        val cx = l.card.centerX()
+        dim(c, 0.6f)
+        val card = levelsCard()
+        drawCard(c, card)
+        val s = scale
+        titleText(c, if (won) "Уровень пройден!" else "Тебя поймали!", W / 2f, card.top + 60f * s, 22f * s)
         text.textAlign = Paint.Align.CENTER
-        text.isFakeBoldText = true
-        text.textSize = 40f * scale
-        text.color = 0xFFFF5470.toInt()
-        c.drawText("Поймали!", cx, l.card.top + 76f * scale, text)
-        text.isFakeBoldText = false
-        text.textSize = 16f * scale
-        text.color = 0xCCEAF7EF.toInt()
-        c.drawText("Тилкайо тебя догнали", cx, l.card.top + 108f * scale, text)
-
-        val boxW = min(l.card.width() * 0.34f, 110f * scale)
-        val boxH = 78f * scale
-        val gap = 16f * scale
-        val boxTop = l.card.top + 136f * scale
-        drawStatBox(c, RectF(cx - boxW - gap / 2f, boxTop, cx - gap / 2f, boxTop + boxH), fmt1(t), "СЕКУНД", 0xFF7BFFB0.toInt())
-        drawStatBox(c, RectF(cx + gap / 2f, boxTop, cx + gap / 2f + boxW, boxTop + boxH), jumps.toString(), "ПРЫЖКОВ", 0xFFEAF7EF.toInt())
-
-        text.isFakeBoldText = true
-        text.textSize = 16f * scale
-        text.color = 0xFFFFD54A.toInt()
-        c.drawText("Рекорд: " + fmt1(best) + " с", cx, l.card.top + 262f * scale, text)
-
-        drawButton(c, l.b1, "Ещё раз", BtnStyle.PRIMARY)
-        drawButton(c, l.b2, "В меню", BtnStyle.SECONDARY)
+        text.color = 0xFFEAF7EF.toInt()
+        text.textSize = 13f * s
+        c.drawText("Время: " + fmt1(gameStartT) + " с", W / 2f, card.centerY() - 60f * s, text)
+        c.drawText("Уровень " + level + " • XP " + fmt1(xp), W / 2f, card.centerY() - 36f * s, text)
+        c.drawText("Добыто руды: " + oreMined, W / 2f, card.centerY() - 12f * s, text)
+        val openTxt = if (won) (if (levelKind == 0) "Мир " else "Шахта ") + levelIdx + " открыт!" else ""
+        if (openTxt.isNotEmpty()) c.drawText(openTxt, W / 2f, card.centerY() + 12f * s, text)
+        val bw = min(card.width() * 0.7f, 240f * s)
+        val bh = 50f * s
+        val bt = card.centerY() + 44f * s
+        val b1 = RectF(card.centerX() - bw / 2, bt, card.centerX() + bw / 2, bt + bh)
+        val b2 = RectF(card.centerX() - bw / 2, bt + bh + 12f * s, card.centerX() + bw / 2, bt + bh + 12f * s + bh)
+        drawButton(c, b1, "Ещё раз", BtnStyle.PRIMARY)
+        drawButton(c, b2, "В меню", BtnStyle.SECONDARY)
+        storeOver = OverRects(b1, b2)
     }
 
-    private fun drawCard(c: Canvas, r: RectF) {
-        fill.shader = null
-        fill.color = 0x66000000
-        c.drawRoundRect(r.left, r.top + 8f * scale, r.right, r.bottom + 8f * scale, 30f * scale, 30f * scale, fill)
-        fill.color = 0xE60A1610.toInt()
-        c.drawRoundRect(r, 24f * scale, 24f * scale, fill)
-        stroke.color = 0x1FFFFFFF
-        stroke.strokeWidth = 1.5f * scale
-        c.drawRoundRect(r, 24f * scale, 24f * scale, stroke)
+    private class OverRects(val b1: RectF, val b2: RectF)
+    private var storeOver: OverRects? = null
+
+    private fun tapOver(x: Float, y: Float) {
+        val card = levelsCard()
+        val s = scale
+        val bw = min(card.width() * 0.7f, 240f * s)
+        val bh = 50f * s
+        val bt = card.centerY() + 44f * s
+        val b1 = RectF(card.centerX() - bw / 2, bt, card.centerX() + bw / 2, bt + bh)
+        val b2 = RectF(card.centerX() - bw / 2, bt + bh + 12f * s, card.centerX() + bw / 2, bt + bh + 12f * s + bh)
+        if (b1.contains(x, y)) startLevel()
+        else if (b2.contains(x, y)) goMenu()
     }
 
-    private fun drawButton(c: Canvas, r: RectF, label: String, style: BtnStyle) {
-        val rad = 16f * scale
-        val border = 5f * scale
-        fill.shader = null
-        fill.color = when (style) {
-            BtnStyle.PRIMARY -> 0xFF2F9A58.toInt()
-            BtnStyle.SECONDARY -> 0xFF0A1A11.toInt()
-            BtnStyle.WARN -> 0xFFA1233B.toInt()
-        }
-        c.drawRoundRect(r.left, r.top + border, r.right, r.bottom + border, rad, rad, fill)
-        fill.color = when (style) {
-            BtnStyle.PRIMARY -> 0xFF4FE089.toInt()
-            BtnStyle.SECONDARY -> 0xFF163021.toInt()
-            BtnStyle.WARN -> 0xFFFF5470.toInt()
-        }
-        c.drawRoundRect(r, rad, rad, fill)
-        text.textAlign = Paint.Align.CENTER
-        text.isFakeBoldText = true
-        text.textSize = 22f * scale
-        text.color = when (style) {
-            BtnStyle.PRIMARY -> 0xFF06210F.toInt()
-            BtnStyle.SECONDARY -> 0xFFEAF7EF.toInt()
-            BtnStyle.WARN -> 0xFF2A0710.toInt()
-        }
-        c.drawText(label, r.centerX(), r.centerY() + text.textSize * 0.34f, text)
+
+    // ==================== УПРАВЛЕНИЕ ====================
+    private fun fmt1(v: Float): String = String.format(Locale.US, "%.1f", v)
+
+    private fun pauseGame() {
+        if (state == State.PLAY) { state = State.PAUSE; lastNano = 0L }
     }
 
-    private fun drawTitle(c: Canvas, s: String, cx: Float, y: Float, size0: Float) {
-        var size = size0
-        titlePaint.textAlign = Paint.Align.CENTER
-        titlePaint.isFakeBoldText = true
-        titlePaint.textSize = size
-        val limit = W * 0.94f
-        while (titlePaint.measureText(s) > limit && size > 16f) {
-            size *= 0.94f
-            titlePaint.textSize = size
-        }
-        val sh = LinearGradient(
-            0f, y - size * 0.8f, 0f, y + size * 0.25f,
-            intArrayOf(0xFFBFFFD6.toInt(), 0xFF57E08A.toInt(), 0xFFFFD54A.toInt()),
-            null, Shader.TileMode.CLAMP
-        )
-        titlePaint.shader = null
-        titlePaint.color = 0x55000000
-        c.drawText(s, cx + 2f * scale, y + 4f * scale, titlePaint)
-        titlePaint.shader = sh
-        c.drawText(s, cx, y, titlePaint)
-        titlePaint.shader = null
-    }
-
-    private fun drawTextCenteredFit(c: Canvas, s: String, cx: Float, y: Float, size0: Float, maxFrac: Float) {
-        var size = size0
-        text.textAlign = Paint.Align.CENTER
-        text.textSize = size
-        val limit = W * maxFrac
-        while (text.measureText(s) > limit && size > 10f) {
-            size *= 0.94f
-            text.textSize = size
-        }
-        c.drawText(s, cx, y, text)
-    }
-
-    private fun drawBullets(c: Canvas, items: List<String>, left: Float, top: Float, maxW: Float, size: Float) {
-        text.textAlign = Paint.Align.LEFT
-        text.isFakeBoldText = false
-        var y = top
-        val indent = size * 1.3f
-        for (item in items) {
-            text.textSize = size
-            text.color = 0xFF7BFFB0.toInt()
-            c.drawText("•", left, y, text)
-            y = drawWrapped(c, item, left + indent, maxW - indent, y, size, 0xFFEAF7EF.toInt(), size * 0.30f)
-            y += size * 0.55f
-        }
-    }
-
-    private fun drawWrapped(
-        c: Canvas, s: String, x: Float, maxW: Float, firstBaseline: Float,
-        size: Float, color: Int, lineGap: Float
-    ): Float {
-        text.textSize = size
-        text.color = color
-        text.textAlign = Paint.Align.LEFT
-        text.isFakeBoldText = false
-        val words = s.split(" ")
-        var line = ""
-        var y = firstBaseline
-        for (w in words) {
-            val test = if (line.isEmpty()) w else line + " " + w
-            if (text.measureText(test) > maxW && line.isNotEmpty()) {
-                c.drawText(line, x, y, text)
-                y += size + lineGap
-                line = w
-            } else {
-                line = test
-            }
-        }
-        if (line.isNotEmpty()) {
-            c.drawText(line, x, y, text)
-            y += size + lineGap
-        }
-        return y
-    }
-
-    private fun drawStat(c: Canvas, x: Float, y: Float, value: String, label: String, color: Int) {
-        text.isFakeBoldText = true
-        text.textSize = 22f * scale
-        val vw = text.measureText(value)
-        text.textSize = 11f * scale
-        val lw = text.measureText(label)
-        val w = max(vw, lw) + 22f * scale
-        val h = 46f * scale
-        fill.shader = null
-        fill.color = 0x8006100A.toInt()
-        c.drawRoundRect(x, y, x + w, y + h, 12f * scale, 12f * scale, fill)
-        text.textAlign = Paint.Align.LEFT
-        text.textSize = 22f * scale
-        text.color = color
-        c.drawText(value, x + 11f * scale, y + 25f * scale, text)
-        text.textSize = 11f * scale
-        text.color = 0x99EAF7EF.toInt()
-        c.drawText(label, x + 11f * scale, y + 40f * scale, text)
-    }
-
-    private fun drawStatBox(c: Canvas, r: RectF, value: String, label: String, color: Int) {
-        fill.shader = null
-        fill.color = 0x14FFFFFF
-        c.drawRoundRect(r, 14f * scale, 14f * scale, fill)
-        text.textAlign = Paint.Align.CENTER
-        text.isFakeBoldText = true
-        text.textSize = 30f * scale
-        text.color = color
-        c.drawText(value, r.centerX(), r.centerY() + 4f * scale, text)
-        text.textSize = 11f * scale
-        text.color = 0x99EAF7EF.toInt()
-        c.drawText(label, r.centerX(), r.centerY() + 26f * scale, text)
-    }
-
-    private fun drawRoundButtonBg(c: Canvas, r: RectF) {
-        fill.shader = null
-        fill.color = 0x8006100A.toInt()
-        c.drawRoundRect(r, 12f * scale, 12f * scale, fill)
-        stroke.color = 0x14FFFFFF
-        stroke.strokeWidth = 1f * scale
-        c.drawRoundRect(r, 12f * scale, 12f * scale, stroke)
-    }
-
-    private fun drawSpeaker(c: Canvas, r: RectF, m: Boolean) {
-        val s = min(r.width(), r.height())
-        val cx = r.centerX()
-        val cy = r.centerY()
-        val x0 = cx - s * 0.24f
-        val path = Path()
-        path.moveTo(x0, cy - s * 0.10f)
-        path.lineTo(x0 + s * 0.15f, cy - s * 0.10f)
-        path.lineTo(x0 + s * 0.35f, cy - s * 0.30f)
-        path.lineTo(x0 + s * 0.35f, cy + s * 0.30f)
-        path.lineTo(x0 + s * 0.15f, cy + s * 0.10f)
-        path.lineTo(x0, cy + s * 0.10f)
-        path.close()
-        fill.shader = null
-        fill.color = 0xFFEAF7EF.toInt()
-        c.drawPath(path, fill)
-        if (!m) {
-            stroke.color = 0xFF7BFFB0.toInt()
-            stroke.strokeWidth = s * 0.06f
-            for (i in 1..2) {
-                val rr = s * (0.18f + i * 0.14f)
-                val rect = RectF(cx + s * 0.10f - rr, cy - rr, cx + s * 0.10f + rr, cy + rr)
-                c.drawArc(rect, -52f, 104f, false, stroke)
-            }
-        } else {
-            stroke.color = 0xFFFF5470.toInt()
-            stroke.strokeWidth = s * 0.08f
-            c.drawLine(x0 - s * 0.10f, cy - s * 0.34f, x0 + s * 0.50f, cy + s * 0.34f, stroke)
-        }
-    }
-
-    private fun drawPauseIcon(c: Canvas, r: RectF) {
-        val s = min(r.width(), r.height())
-        val barW = s * 0.14f
-        val barH = s * 0.5f
-        val cy = r.centerY()
-        fill.shader = null
-        fill.color = 0xFFEAF7EF.toInt()
-        val x1 = r.centerX() - barW * 1.15f
-        val x2 = r.centerX() + barW * 0.15f
-        c.drawRoundRect(x1, cy - barH / 2f, x1 + barW, cy + barH / 2f, barW * 0.4f, barW * 0.4f, fill)
-        c.drawRoundRect(x2, cy - barH / 2f, x2 + barW, cy + barH / 2f, barW * 0.4f, barW * 0.4f, fill)
-    }
-
-    private fun dim(c: Canvas, alpha: Float) {
-        fill.shader = null
-        fill.color = Color.argb((alpha * 255f).toInt().coerceIn(0, 255), 0, 0, 0)
-        c.drawRect(-W, -H, 2f * W, 2f * H, fill)
-    }
-
-    private fun startGame() {
-        state = State.PLAY
-        t = 0f
-        jumps = 0
-        cats.clear()
-        particles.clear()
-        spawnTimer = -1.2f
-        spawnInterval = diffInterval * densityFactor
-        shake = 0f
-        flash = 0f
-        resetPlayer()
-        sound.start()
-    }
-
-    private fun gameOver() {
-        if (state != State.PLAY) return
-        state = State.OVER
-        sound.over()
-        if (vibroOn) vibrate(90)
-        shake = 1f
-        flash = 1f
-        spawnParticles(px, py, true)
-        if (t > best) {
-            best = t
-            prefs.edit().putFloat("best", best).apply()
-        }
+    private fun resumeGame() {
+        if (state == State.PAUSE) { state = State.PLAY; lastNano = 0L }
     }
 
     private fun goMenu() {
         state = State.MENU
         cats.clear()
         particles.clear()
-    }
-
-    private fun pauseGame() {
-        if (state == State.PLAY) state = State.PAUSE
-    }
-
-    private fun resumeGame() {
-        if (state == State.PAUSE) {
-            state = State.PLAY
-            lastNano = 0L
-        }
+        saveProgress()
     }
 
     private fun toggleMute() {
@@ -1235,6 +2126,7 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun exitApp() {
+        saveProgress()
         (context as? Activity)?.finish()
     }
 
@@ -1252,70 +2144,31 @@ class GameView(context: Context) : View(context) {
 
     fun onBackPressed(): Boolean {
         return when (state) {
-            State.PLAY -> { state = State.PAUSE; true }
+            State.PLAY -> { pauseGame(); true }
             State.PAUSE -> { goMenu(); true }
             State.OVER -> { goMenu(); true }
-            State.HOWTO -> { state = State.MENU; true }
-            State.SETTINGS -> { state = State.MENU; true }
+            State.INVENTORY, State.CRAFT, State.UPGRADE -> { state = State.PLAY; true }
+            State.SETTINGS -> { state = prevState; true }
+            State.LEVELS -> { state = State.MENU; true }
             State.MENU -> false
         }
     }
 
-    private class MenuLayout(
-        val play: RectF,
-        val how: RectF,
-        val settings: RectF,
-        val exit: RectF,
-        val mute: RectF,
-        val catsCY: Float,
-        val catH: Float,
-        val titleCY: Float,
-        val subY: Float,
-        val bestY: Float
-    )
-
-    private class PanelLayout(val card: RectF, val b1: RectF, val b2: RectF)
-
-    private class HowLayout(val card: RectF, val back: RectF)
-
-    private class HudButtons(val mute: RectF, val pause: RectF)
-
-    private class Cat {
-        var x = 0f
-        var y = 0f
-        var z = 0f
-        var hopT = 0f
-        var hopDur = 0.5f
-        var speed = 60f
-        var size = 0.6f
-        var face = 1
-        var bmp: Bitmap? = null
-    }
-
-    private class Particle {
-        var x = 0f
-        var y = 0f
-        var vx = 0f
-        var vy = 0f
-        var life = 0.5f
-        var t = 0f
-        var color = 0
-        var size = 3f
-    }
-
+    // ==================== ЗВУК ====================
     private class SoundFx(private val context: Context) {
         private var pool: SoundPool? = null
         private var bgm: MediaPlayer? = null
         private val ids = HashMap<String, Int>()
-        private val catSounds = arrayOf(
-            "meow1", "meow2", "meow3", "meow4", "purreow1", "purreow2",
-            "purr1", "purr2", "purr3", "beg1", "beg2", "beg3", "eat1", "eat2"
-        )
         var muted = false
         var musicOn = true
         var sfxOn = true
         var musicVol = 0.7f
         var sfxVol = 0.8f
+
+        private val catSounds = listOf(
+            "meow1", "meow2", "meow3", "meow4", "purreow1", "purreow2",
+            "purr1", "purr2", "purr3", "beg1", "beg2", "beg3", "eat1", "eat2"
+        )
 
         init {
             val attrs = AudioAttributes.Builder()
@@ -1324,8 +2177,8 @@ class GameView(context: Context) : View(context) {
                 .build()
             val p = SoundPool.Builder().setMaxStreams(12).setAudioAttributes(attrs).build()
             pool = p
-            val rawNames = listOf("jump", "land", "start", "over") +
-                catSounds.toList() + listOf("hiss1", "hiss2", "hiss3", "hurt1", "hurt2", "hurt3")
+            val rawNames = listOf("start", "over", "jump", "land") + catSounds.toList() +
+                listOf("hiss1", "hiss2", "hiss3", "hurt1", "hurt2", "hurt3")
             for (n in rawNames) {
                 val rid = context.resources.getIdentifier(n, "raw", context.packageName)
                 if (rid != 0) ids[n] = p.load(context, rid, 1)
@@ -1341,9 +2194,7 @@ class GameView(context: Context) : View(context) {
 
         fun refresh() {
             val mVol = if (muted || !musicOn) 0f else (musicVol * 0.7f).coerceIn(0f, 1f)
-            try {
-                bgm?.setVolume(mVol, mVol)
-            } catch (e: Exception) {
+            try { bgm?.setVolume(mVol, mVol) } catch (e: Exception) {
             }
             try {
                 val b = bgm
@@ -1356,45 +2207,27 @@ class GameView(context: Context) : View(context) {
             }
         }
 
-        fun setMusic(on: Boolean, vol: Float) {
-            musicOn = on
-            musicVol = vol.coerceIn(0f, 1f)
-            refresh()
-        }
-
-        fun setSfx(on: Boolean, vol: Float) {
-            sfxOn = on
-            sfxVol = vol.coerceIn(0f, 1f)
-        }
-
+        fun setMusic(on: Boolean, vol: Float) { musicOn = on; musicVol = vol.coerceIn(0f, 1f); refresh() }
+        fun setSfx(on: Boolean, vol: Float) { sfxOn = on; sfxVol = vol.coerceIn(0f, 1f) }
         fun startMusic() = refresh()
-
         fun pauseMusic() {
-            try {
-                val b = bgm
-                if (b != null && b.isPlaying) b.pause()
-            } catch (e: Exception) {
+            try { val b = bgm; if (b != null && b.isPlaying) b.pause() } catch (e: Exception) {
             }
         }
+        fun resumeMusic() { if (!muted) refresh() }
+        fun applyMute(m: Boolean) { muted = m; refresh() }
 
-        fun resumeMusic() {
-            if (!muted) refresh()
-        }
+        fun start() = play("start", 1f, 1f)
+        fun tick() = play("jump", 1.1f + Math.random().toFloat() * 0.2f, 0.35f)
+        fun breakBlock(ore: Boolean) = play(if (ore) "hiss1" else "land", rand(), 0.7f)
+        fun place() = play("start", 0.8f + Math.random().toFloat() * 0.3f, 0.7f)
+        fun eat() = play("eat1", 1f, 0.9f)
+        fun hit() = play("hurt1", 1f, 1f)
+        fun levelUp() = play("meow2", 1.6f, 0.9f)
+        fun meow() = play(catSounds[(Math.random() * catSounds.size).toInt().coerceIn(0, catSounds.size - 1)], 1f, 0.8f)
+        fun over() = play("over", 1f, 1f)
 
-        fun applyMute(m: Boolean) {
-            muted = m
-            refresh()
-        }
-
-        fun start() = play("start", 1f, 0.9f)
-        fun jump() = play("jump", 1f, 0.85f)
-        fun land() = play("land", 1f, 0.7f)
-        fun over() = play("over", 1f, 0.9f)
-        fun meow() = play(
-            catSounds[(Math.random() * catSounds.size).toInt().coerceIn(0, catSounds.size - 1)],
-            0.9f + Math.random().toFloat() * 0.3f,
-            0.8f
-        )
+        private fun rand(): Float = 0.85f + Math.random().toFloat() * 0.3f
 
         private fun play(name: String, rate: Float, vol: Float) {
             if (muted || !sfxOn) return
@@ -1407,14 +2240,10 @@ class GameView(context: Context) : View(context) {
         }
 
         fun release() {
-            try {
-                bgm?.release()
-            } catch (e: Exception) {
+            try { bgm?.release() } catch (e: Exception) {
             }
             bgm = null
-            try {
-                pool?.release()
-            } catch (e: Exception) {
+            try { pool?.release() } catch (e: Exception) {
             }
             pool = null
         }
