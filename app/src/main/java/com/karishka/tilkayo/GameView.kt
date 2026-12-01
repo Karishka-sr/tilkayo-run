@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
 import android.graphics.RectF
@@ -86,7 +87,7 @@ class GameView(context: Context) : View(context) {
     private var map = Array(44) { IntArray(30) }
     private var blockDmg = Array(44) { FloatArray(30) }
     private var torchGrid = Array(44) { BooleanArray(30) }
-    private val tilePx: Float get() = 46f * scale
+    private val tilePx: Float get() = (min(W, H) / 30f).coerceIn(15f, 40f)
 
     // ---- игрок ----
     private var px = 0f
@@ -122,13 +123,18 @@ class GameView(context: Context) : View(context) {
     private var scroll = 0
 
     // ---- коты ----
-    private class Cat(var x: Float, var y: Float, var hp: Float, var calm: Float, var atCd: Float, var dir: Int)
+    private class Cat(var x: Float, var y: Float, var hp: Float, var calm: Float, var atCd: Float, var dir: Int, var vy: Float)
     private val cats = ArrayList<Cat>()
     private var spawnTimer = 0f
     private var grace = 0f
     private var penalty = 0f
     private var msgShow = 0f
     private var catCount = 3
+    private var surfaceTop = IntArray(0)
+    private var surfaceMean = 0
+    private var worldSeed = 0L
+    private var vy = 0f
+    private var onGround = false
 
     private val particles = ArrayList<Particle>()
     private class Particle(var x: Float, var y: Float, var vx: Float, var vy: Float, var life: Float, var t: Float, var color: Int, var size: Float)
@@ -587,37 +593,66 @@ class GameView(context: Context) : View(context) {
     private fun solidAtP(x: Float, y: Float): Boolean = solidAt(cellX(x), cellY(y))
 
     private fun updatePlayer(dt: Float) {
-        val speed = 120f * scale * (1f + upg[1] * 0.06f)
-        var dx = 0f
-        var dy = 0f
+        val t = tilePx
+        val speed = 175f * scale * (1f + upg[1] * 0.06f)
+        var hx = 0f
         if (joyOn) {
-            dx = joyDx
-            dy = joyDy
+            val maxD = 70f * scale
+            val nx = (joyDx / maxD).coerceIn(-1f, 1f)
+            hx = nx * speed
+            if (joyDy < -maxD * 0.45f && onGround) {
+                vy = -t * 14f
+                onGround = false
+                sound.tick()
+            }
         } else if (moveTgX >= 0f) {
-            val tx = moveTgX * tilePx + tilePx / 2
-            val ty = moveTgY * tilePx + tilePx / 2
+            val tx = moveTgX * t + t / 2
             val ddx = tx - px
-            val ddy = ty - py
-            val dist = hypot(ddx, ddy)
-            if (dist < 8f) {
-                moveTgX = -1f
-                moveTgY = -1f
+            if (abs(ddx) < 10f) moveTgX = -1f
+            else hx = if (ddx > 0f) speed * 0.9f else -speed * 0.9f
+        }
+        if (hx > 0.1f) lookDir = 1 else if (hx < -0.1f) lookDir = -1
+        val hw = t * 0.30f
+        val hh = t * 0.40f
+        val xNew = px + hx * dt
+        if (hx > 0f) {
+            val front = cellX(xNew + hw)
+            if (!solidAt(front, cellY(py - hh * 0.2f)) && !solidAt(front, cellY(py + hh * 0.4f))) px = xNew
+            else px = front * t - hw
+        } else if (hx < 0f) {
+            val front = cellX(xNew - hw)
+            if (!solidAt(front, cellY(py - hh * 0.2f)) && !solidAt(front, cellY(py + hh * 0.4f))) px = xNew
+            else px = (front + 1) * t + hw
+        }
+        val grav = t * 64f
+        vy += grav * dt
+        if (vy > t * 36f) vy = t * 36f
+        val yNew = py + vy * dt
+        val feet = yNew + hh
+        val footRow = cellY(feet)
+        val belowL = solidAt(cellX(px - hw), footRow)
+        val belowR = solidAt(cellX(px + hw), footRow)
+        if (vy > 0f) {
+            if (belowL || belowR) {
+                py = footRow * t - hh
+                vy = 0f
+                onGround = true
             } else {
-                dx = ddx / dist
-                dy = ddy / dist
+                py = yNew
+                onGround = false
+            }
+        } else {
+            onGround = false
+            val headRow = cellY(yNew - hh)
+            if (solidAt(cellX(px - hw), headRow) || solidAt(cellX(px + hw), headRow)) {
+                py = (headRow + 1) * t + hh
+                vy = 0f
+            } else {
+                py = yNew
             }
         }
-        if (dx != 0f || dy != 0f) {
-            val len = hypot(dx, dy)
-            val nx = dx / len
-            val ny = dy / len
-            val r = tilePx * 0.3f
-            if (!solidAtP(px + nx * speed * dt + if (nx > 0) r else -r, py)) px += nx * speed * dt
-            if (!solidAtP(px, py + ny * speed * dt + if (ny > 0) r else -r)) py += ny * speed * dt
-            if (abs(nx) > 0.2f) lookDir = if (nx > 0) 1 else -1
-        }
-        px = px.coerceIn(tilePx * 0.5f, mapW * tilePx - tilePx * 0.5f)
-        py = py.coerceIn(tilePx * 0.5f, mapH * tilePx - tilePx * 0.5f)
+        px = px.coerceIn(t * 0.8f, mapW * t - t * 0.8f)
+        py = py.coerceIn(t * 1.2f, mapH * t - t * 1.2f)
     }
 
     private fun updateHunger(dt: Float) {
@@ -651,8 +686,12 @@ class GameView(context: Context) : View(context) {
         moveTgX = -1f
         moveTgY = -1f
         genWorld()
-        px = mapW * tilePx / 2f
-        py = mapH * tilePx / 2f
+        val sc = mapW / 2
+        val ss = if (surfaceTop.size > sc) surfaceTop[sc] else 40
+        px = sc * tilePx + tilePx / 2f
+        py = ss * tilePx - tilePx * 0.6f
+        vy = 0f
+        onGround = false
         sound.start()
     }
 
@@ -660,27 +699,24 @@ class GameView(context: Context) : View(context) {
     private fun maxHunger(): Float = 20f + upg[4] * 2f
 
     private fun genWorld() {
-        val p = java.util.Random((levelIdx * 7919L + levelKind * 104729L))
-        mapW = 46
-        mapH = 34
-        map = Array(mapH) { IntArray(mapW) { FLOOR } }
+        val seed = levelIdx * 7919L + levelKind * 104729L + 31337L
+        worldSeed = seed
+        val p = java.util.Random(seed)
+        mapW = 140
+        mapH = 96
+        map = Array(mapH) { IntArray(mapW) { STONE } }
         blockDmg = Array(mapH) { FloatArray(mapW) }
         torchGrid = Array(mapH) { BooleanArray(mapW) }
-        val density = if (levelKind == 0) 0.30f + levelIdx * 0.002f else 0.45f + (levelIdx / 30f) * 0.4f
+        for (cx in 0 until mapW) map[mapH - 1][cx] = BEDROCK
+        for (cy in 0 until mapH) { map[cy][0] = BEDROCK; map[cy][mapW - 1] = BEDROCK }
         val region = if (levelKind == 0) maxOf(1, 3 - levelIdx / 40) else when (levelIdx) {
             in 1..10 -> 0
             in 11..20 -> 1
             else -> 2
         }
-        for (cy in 1 until mapH - 1) for (cx in 1 until mapW - 1) {
-            val n = p.nextFloat()
-            if (n < density) map[cy][cx] = STONE
-            else if (n < density + 0.2f && levelKind == 0) map[cy][cx] = DIRT
-            else if (n < density + 0.24f && levelKind == 0) map[cy][cx] = WOOD
-        }
         val pickOre: (Float) -> Int = { r ->
             if (levelKind == 0) {
-                if (r < 0.55f) COAL else if (r < 0.8f) IRON else if (r < 0.92f) GOLD else EMERALD
+                if (r < 0.50f) COAL else if (r < 0.75f) IRON else if (r < 0.88f) GOLD else EMERALD
             } else {
                 when (region) {
                     0 -> if (r < 0.6f) COAL else IRON
@@ -689,20 +725,107 @@ class GameView(context: Context) : View(context) {
                 }
             }
         }
-        val oreCount = (mapW * mapH * density * (if (levelKind == 0) 0.09f else 0.22f)).toInt()
-        repeat(oreCount) {
-            val cx = p.nextInt(mapW - 2) + 1
-            val cy = p.nextInt(mapH - 2) + 1
-            if (map[cy][cx] != FLOOR) map[cy][cx] = pickOre(p.nextFloat())
+        if (levelKind == 1) {
+            // шахта целиком под землёй
+            for (cy in 1 until mapH - 2) for (cx in 1 until mapW - 1) map[cy][cx] = STONE
+            surfaceTop = IntArray(mapW)
+            surfaceMean = -1000
+            carveCaves(p, 8, 42)
+            repeat(200) {
+                val cx = p.nextInt(mapW - 2) + 1
+                val cy = 3 + p.nextInt(mapH - 20)
+                if (map[cy][cx] == STONE) map[cy][cx] = pickOre(p.nextFloat())
+                repeat(2 + p.nextInt(4)) {
+                    val ex = (cx + p.nextInt(3) - 1).coerceIn(1, mapW - 2)
+                    val ey = (cy + p.nextInt(3) - 1).coerceIn(2, mapH - 10)
+                    if (map[ey][ex] == STONE) map[ey][ex] = pickOre(p.nextFloat())
+                }
+            }
+            // стартовая камера
+            val cc = mapW / 2
+            val cr = mapH / 2
+            for (dy in -3..3) for (dx in -4..4) {
+                val cxcell = (cc + dx).coerceIn(1, mapW - 2)
+                val cycell = (cr + dy).coerceIn(1, mapH - 3)
+                if (map[cycell][cxcell] != BEDROCK) map[cycell][cxcell] = FLOOR
+            }
+            surfaceTop = IntArray(mapW) { cr }
+        } else {
+            // поверхность Terraria: небо / трава / земля / камень
+            val base = (mapH * 0.30f).toInt()
+            surfaceTop = IntArray(mapW)
+            var prev = base
+            for (cx in 1 until mapW - 1) {
+                var h = base + p.nextInt(7) - 3
+                if (h < prev - 2) h = prev - 2 else if (h > prev + 2) h = prev + 2
+                h = ((h + base + 1) * 0.5f).toInt()
+                prev = h
+                surfaceTop[cx] = h.coerceIn(8, mapH - 22)
+            }
+            surfaceMean = surfaceTop.sum() / mapW
+            for (cy in 1 until mapH - 1) for (cx in 1 until mapW - 1) {
+                val s = surfaceTop[cx]
+                when {
+                    cy < s -> map[cy][cx] = FLOOR
+                    cy < s + 3 -> map[cy][cx] = DIRT
+                    else -> map[cy][cx] = STONE
+                }
+            }
+            // деревья
+            repeat(mapW / 14 + 1) {
+                val cx = 3 + p.nextInt(mapW - 6)
+                val s = surfaceTop[cx]
+                if (s > 10 && s < mapH - 20) {
+                    val hh = 3 + p.nextInt(3)
+                    for (k in 0 until hh + 1) if (s - 1 - k > 1) map[s - 1 - k][cx] = WOOD
+                }
+            }
+            // руды
+            repeat(120) {
+                val cx = p.nextInt(mapW - 2) + 1
+                val depth = mapH - surfaceTop[cx] - 20
+                val cy = surfaceTop[cx] + 5 + (if (depth > 0) p.nextInt(depth) else 5)
+                if (cy in 2 until mapH - 2 && map[cy][cx] == STONE) map[cy][cx] = pickOre(p.nextFloat())
+                repeat(1 + p.nextInt(3)) {
+                    val ex = (cx + p.nextInt(3) - 1).coerceIn(1, mapW - 2)
+                    val ey = (cy + p.nextInt(3) - 1).coerceIn(2, mapH - 2)
+                    if (map[ey][ex] == STONE) map[ey][ex] = pickOre(p.nextFloat())
+                }
+            }
+            carveCaves(p, 5, 30)
+            // поляна для спавна
+            val sc = mapW / 2
+            val ss = surfaceTop[sc]
+            for (dx in -2..2) for (dy in -3..-1) {
+                val cxcell = (sc + dx).coerceIn(1, mapW - 2)
+                val cycell = (ss + dy).coerceIn(1, mapH - 2)
+                if (map[cycell][cxcell] != BEDROCK) map[cycell][cxcell] = FLOOR
+            }
         }
-        goalNeed = if (levelKind == 0) 14 else 12
-        catCount = if (levelKind == 0) 2 + levelIdx / 20 else 2 + levelIdx / 6
-        for (cx in 0 until mapW) { map[0][cx] = BEDROCK; map[mapH - 1][cx] = BEDROCK }
-        for (cy in 0 until mapH) { map[cy][0] = BEDROCK; map[cy][mapW - 1] = BEDROCK }
-        val cc = mapW / 2
-        val cr = mapH / 2
-        for (cy in cr - 2..cr + 2) for (cx in cc - 2..cc + 2) {
-            if (map[cy][cx] != BEDROCK) map[cy][cx] = FLOOR
+        goalNeed = if (levelKind == 0) 16 else 14
+        catCount = if (levelKind == 0) 2 + levelIdx / 12 else 2 + levelIdx / 6
+    }
+
+    private fun carveCaves(p: java.util.Random, count: Int, steps: Int) {
+        repeat(count) {
+            var cx = 2 + p.nextInt(mapW - 4)
+            var cy = if (levelKind == 0) surfaceTop[cx] + 6 + p.nextInt(26) else 4 + p.nextInt(mapH - 26)
+            var dir = if (p.nextBoolean()) 1 else -1
+            var stepsLeft = steps
+            while (stepsLeft > 0) {
+                stepsLeft--
+                if (cx in 2 until mapW - 2 && cy in 2 until mapH - 7) {
+                    for (dyy in 0..1) for (dxx in 0..1) {
+                        val ex = cx + dxx
+                        val ey = cy + dyy
+                        if (map[ey][ex] != BEDROCK) map[ey][ex] = FLOOR
+                    }
+                    val r = p.nextFloat()
+                    if (r < 0.5f) cy += 1 else if (r < 0.66f) cy -= 1
+                    cx += dir
+                    if (p.nextFloat() < 0.22f) dir = -dir
+                }
+            }
         }
     }
 
@@ -912,25 +1035,24 @@ class GameView(context: Context) : View(context) {
 
     private fun spawnCat() {
         val t = tilePx
-        var cx = 0
-        var cy = 0
-        val edge = (Math.random() * 4).toInt()
-        when (edge) {
-            0 -> { cx = 1; cy = 1 + (Math.random() * (mapH - 3)).toInt() }
-            1 -> { cx = mapW - 2; cy = 1 + (Math.random() * (mapH - 3)).toInt() }
-            2 -> { cx = 1 + (Math.random() * (mapW - 3)).toInt(); cy = 1 }
-            else -> { cx = 1 + (Math.random() * (mapW - 3)).toInt(); cy = mapH - 2 }
-        }
-        if (solidAt(cx, cy)) return
-        val cat = Cat(cx * t + t / 2, cy * t + t / 2, 4f, 0f, 0f, 1)
+        val pccx = playerCellX()
+        val side = if (Math.random() < 0.5) -1 else 1
+        val dist = 9 + (Math.random() * 14).toInt()
+        val cx = (pccx + side * dist).coerceIn(1, mapW - 2)
+        var cy = (py / t).toInt().coerceIn(2, mapH - 3)
+        while (cy < mapH - 3 && !solidAt(cx, cy)) cy++
+        if (cy >= mapH - 3) cy = surfaceTop.getOrElse(cx) { mapH / 2 }
+        val cat = Cat(cx * t + t / 2, cy * t - t * 0.35f, 4f, 0f, 0f, side, 0f)
         cats.add(cat)
         sound.meow()
     }
 
     private fun updateCats(dt: Float) {
         val t = tilePx
-        val catSpeed = 62f * scale * (if (levelKind == 0) (1f + levelIdx * 0.006f) else (1f + levelIdx * 0.03f))
+        val catSpeed = 66f * scale * (if (levelKind == 0) (1f + levelIdx * 0.006f) else (1f + levelIdx * 0.03f))
         val chase = grace <= 0f
+        val hw = t * 0.34f
+        val hh = t * 0.28f
         val it = cats.iterator()
         while (it.hasNext()) {
             val c = it.next()
@@ -938,40 +1060,41 @@ class GameView(context: Context) : View(context) {
             val pdx = px - c.x
             val pdy = py - c.y
             val dist = hypot(pdx, pdy)
-            if (dist > t * 20f) {
+            if (dist > t * 40f) {
                 it.remove()
                 if (cats.isEmpty()) grace = max(grace, 60f)
                 continue
             }
-            if (chase && dist > t * 0.4f) {
-                val cpcx = cellX(c.x)
-                val cpcy = cellY(c.y)
-                val pccx = playerCellX()
-                val pccy = playerCellY()
-                val dcx = (pccx - cpcx).coerceIn(-1, 1)
-                val dcy = (pccy - cpcy).coerceIn(-1, 1)
-                var moved = false
-                if (dcx != 0 && !solidAt(cpcx + dcx, cpcy)) {
-                    c.x += dcx * catSpeed * dt
-                    moved = true
-                    c.dir = dcx
-                }
-                if (dcy != 0 && !solidAt(cpcx, cpcy + dcy)) {
-                    c.y += dcy * catSpeed * dt
-                    moved = true
-                }
-                if (!moved) {
-                    val r = if (Math.random() < 0.5) 1 else -1
-                    if (!solidAt(cpcx + r, cpcy)) c.x += r * catSpeed * dt
-                    else if (!solidAt(cpcx, cpcy + r)) c.y += r * catSpeed * dt
+            // гравитация кота
+            c.vy += t * 64f * dt
+            if (c.vy > t * 36f) c.vy = t * 36f
+            val fy = c.y + c.vy * dt
+            val footRow = cellY(fy + hh)
+            val grounded = solidAt(cellX(c.x - hw), footRow) || solidAt(cellX(c.x + hw), footRow)
+            if (c.vy > 0f && grounded) {
+                c.y = footRow * t - hh
+                c.vy = 0f
+            } else {
+                c.y = fy
+            }
+            // погоня по земле
+            if (chase && dist > t * 0.5f) {
+                val dir = if (pdx > 0f) 1 else -1
+                c.dir = dir
+                val xn = c.x + dir * catSpeed * dt
+                val front = cellX(xn + dir * hw)
+                if (!solidAt(front, cellY(c.y - hh * 0.2f)) && !solidAt(front, cellY(c.y + hh * 0.3f))) {
+                    c.x = xn
+                } else {
+                    if (grounded) c.vy = -t * 13f
                 }
             } else if (!chase && c.calm <= 0f) {
-                c.x += cos(animTime * 0.7f + c.hp) * catSpeed * 0.4f * dt
-                c.y += sin(animTime * 0.5f + c.hp) * catSpeed * 0.4f * dt
+                c.x += cos(animTime * 0.7f + c.hp) * catSpeed * 0.3f * dt
             }
+            // грызёт баррикады
             val ccx = cellX(c.x)
             val ccy = cellY(c.y)
-            for ((dx, dy) in listOf(0 to 1, 0 to -1, 1 to 0, -1 to 0)) {
+            for ((dx, dy) in listOf(0 to 1, 1 to 0, -1 to 0)) {
                 val bx = ccx + dx
                 val by = ccy + dy
                 if (bx in 0 until mapW && by in 0 until mapH && map[by][bx] == BAR) {
@@ -985,14 +1108,14 @@ class GameView(context: Context) : View(context) {
                     break
                 }
             }
-            if (dist < t * 0.55f) {
+            // атака игрока
+            if (dist < t * 0.7f && abs(pdy) < t * 1.1f) {
                 c.atCd = max(0f, c.atCd - dt)
                 if (c.atCd <= 0f) {
                     c.atCd = 0.8f
                     damagePlayer(4f + levelIdx * 0.03f)
                     val sd = if (pdx > 0) 1 else -1
                     px += sd * t * 0.35f
-                    py += if (pdy > 0) t * 0.2f else -t * 0.2f
                 }
             }
         }
@@ -1252,7 +1375,7 @@ class GameView(context: Context) : View(context) {
     private fun drawWorld(c: Canvas) {
         val t = tilePx
         val camX = if (mapW * t <= W) (W - mapW * t) / 2f else (W / 2f - px).coerceIn(-(mapW * t - W), 0f)
-        val camY = if (mapH * t <= H) (H - mapH * t) / 2f else (H / 2f - py).coerceIn(-(mapH * t - H), 0f)
+        val camY = if (mapH * t <= H) (H - mapH * t) / 2f else (H * 0.55f - py).coerceIn(-(mapH * t - H), 0f)
         val step = (W / t / 2 + 2).toInt()
         val stepY = (H / t / 2 + 2).toInt()
         val pcx = playerCellX()
@@ -1263,11 +1386,25 @@ class GameView(context: Context) : View(context) {
                 val sy = camY + cy * t
                 if (sx > W || sy > H || sx + t < 0 || sy + t < 0) continue
                 val b = map[cy][cx]
-                val tex = tileTex[b]
-                if (tex != null) c.drawBitmap(tex, null, RectF(sx, sy, sx + t, sy + t), fill)
-                else {
-                    fill.color = blockColor(b)
-                    c.drawRect(sx, sy, sx + t, sy + t, fill)
+                if (b != FLOOR) {
+                    val tex = tileTex[b]
+                    if (tex != null) c.drawBitmap(tex, null, RectF(sx, sy, sx + t, sy + t), fill)
+                    else {
+                        fill.color = blockColor(b)
+                        c.drawRect(sx, sy, sx + t, sy + t, fill)
+                    }
+                    // трава на поверхности земли (Terraria)
+                    if (b == DIRT && cy > 0 && map[cy - 1][cx] == FLOOR) {
+                        fill.color = 0xFF3C9A38.toInt()
+                        c.drawRect(sx, sy, sx + t, sy + t * 0.34f, fill)
+                        fill.color = 0xFF69D052.toInt()
+                        c.drawRect(sx, sy, sx + t, sy + t * 0.14f, fill)
+                    }
+                    if (blockDmg[cy][cx] > 0f) {
+                        val frac = (blockDmg[cy][cx] / blockHardness(b)).coerceIn(0f, 1f)
+                        fill.color = Color.argb((frac * 140f).toInt().coerceIn(0, 255), 0, 0, 0)
+                        c.drawRect(sx, sy, sx + t, sy + t, fill)
+                    }
                 }
                 if (torchGrid[cy][cx]) {
                     val f = sin(animTime * 5f + cx) * 2f * scale
@@ -1276,16 +1413,18 @@ class GameView(context: Context) : View(context) {
                     fill.color = 0xFFFFF59D.toInt()
                     c.drawCircle(sx + t / 2, sy + t / 2, 4f * scale + f * 0.4f, fill)
                 }
-                if (blockDmg[cy][cx] > 0f) {
-                    val frac = (blockDmg[cy][cx] / blockHardness(b)).coerceIn(0f, 1f)
-                    fill.color = Color.argb((frac * 140f).toInt().coerceIn(0, 255), 0, 0, 0)
-                    c.drawRect(sx, sy, sx + t, sy + t, fill)
-                }
             }
         }
         for (cat in cats) drawCat(c, cat, camX, camY)
         drawPlayer(c, camX, camY)
         drawParticlesWorld(c, camX, camY)
+        // темнеет с глубиной, как в пещерах Terraria
+        val depthFrac = (py / (mapH * t)).coerceIn(0f, 1f)
+        if (depthFrac > 0.35f) {
+            fill.shader = null
+            fill.color = Color.argb((((depthFrac - 0.35f) / 0.65f) * 120f).toInt().coerceIn(0, 120), 0, 0, 0)
+            c.drawRect(0f, 0f, W, H, fill)
+        }
     }
 
     private fun drawPlayer(c: Canvas, camX: Float, camY: Float) {
@@ -1396,6 +1535,7 @@ class GameView(context: Context) : View(context) {
             text.isFakeBoldText = false
         }
 
+        drawCatIndicators(c, s)
         drawJoystick(c, l)
         if (sel in 0 until inv.size) {
             text.textAlign = Paint.Align.CENTER
@@ -1446,6 +1586,37 @@ class GameView(context: Context) : View(context) {
             fill.color = 0x2288FFC2.toInt()
             c.drawCircle(bx, by, r * 0.55f, fill)
         }
+        text.textAlign = Paint.Align.CENTER
+        text.textSize = 11f * scale
+        text.color = 0x99FFFFFF.toInt()
+        c.drawText("⬆ прыжок", bx, by - r - 14f * scale, text)
+    }
+
+    private fun drawCatIndicators(c: Canvas, s: Float) {
+        if (cats.isEmpty()) return
+        val t = tilePx
+        val camX = if (mapW * t <= W) (W - mapW * t) / 2f else (W / 2f - px).coerceIn(-(mapW * t - W), 0f)
+        val camY = (H * 0.55f - py).coerceIn(-(mapH * t - H), 0f)
+        fill.shader = null
+        val path = Path()
+        for (cat in cats) {
+            val sx = cat.x + camX
+            if (sx in 0f..W) continue
+            val right = sx < 0f
+            val ex = if (right) 12f * s else W - 12f * s
+            val ey = (cat.y + camY).coerceIn(42f * s, H - 56f * s)
+            fill.color = 0xE6FF5A6A.toInt()
+            val sz = 12f * s
+            path.rewind()
+            if (right) {
+                path.moveTo(ex - sz, ey - sz); path.lineTo(ex - sz, ey + sz); path.lineTo(ex + sz * 0.55f, ey)
+            } else {
+                path.moveTo(ex + sz, ey - sz); path.lineTo(ex + sz, ey + sz); path.lineTo(ex - sz * 0.55f, ey)
+            }
+            path.close()
+            c.drawPath(path, fill)
+        }
+        fill.shader = null
     }
 
     private fun drawHotbar(c: Canvas, l: HudLayout) {
@@ -1517,8 +1688,47 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun drawBackground(c: Canvas) {
-        fill.shader = LinearGradient(0f, 0f, 0f, H, intArrayOf(0xFF0A2016.toInt(), 0xFF0B2418.toInt(), 0xFF061009.toInt()), null, Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, W, H, fill)
+        val t = tilePx
+        val camY = (H * 0.55f - py).coerceIn(-(mapH * t - H), 0f)
+        val surfScreenY = camY + surfaceMean * t
+        fill.shader = null
+        if (surfScreenY > 0f) {
+            // небо над линией поверхности
+            fill.shader = LinearGradient(0f, 0f, 0f, surfScreenY,
+                intArrayOf(0xFF6FBEFF.toInt(), 0xFFA9E0FF.toInt(), 0xFFE3F6FF.toInt()), null, Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, W, surfScreenY, fill)
+            fill.shader = null
+            drawClouds(c, surfScreenY)
+            // каменные недра под поверхностью
+            fill.shader = LinearGradient(0f, surfScreenY, 0f, H,
+                intArrayOf(0xFF4A3626.toInt(), 0xFF2B1F16.toInt()), null, Shader.TileMode.CLAMP)
+            c.drawRect(0f, surfScreenY, W, H, fill)
+            fill.shader = null
+        } else {
+            fill.shader = LinearGradient(0f, 0f, 0f, H,
+                intArrayOf(0xFF33241A.toInt(), 0xFF1A0F0A.toInt()), null, Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, W, H, fill)
+            fill.shader = null
+        }
+    }
+
+    private fun drawClouds(c: Canvas, skyBottom: Float) {
+        if (worldSeed == 0L) return
+        val rnd = java.util.Random(worldSeed)
+        val camBaseX = W / 2f - px * 0.35f
+        fill.color = 0x8CFFFFFF.toInt()
+        val span = W + 300f
+        repeat(7) {
+            val wx = rnd.nextFloat() * span
+            val y = 24f + rnd.nextFloat() * (skyBottom - 70f).coerceAtLeast(20f)
+            var sx = (camBaseX + wx) % span
+            if (sx < -150f) sx += span
+            val r1 = 25f * scale
+            val r2 = 30f * scale
+            c.drawOval(RectF(sx - r1, y - r2 * 0.55f, sx + r1, y + r2 * 0.55f), fill)
+            c.drawOval(RectF(sx - r1 * 0.55f, y - r2 * 0.95f, sx + r1 * 0.65f, y + r2 * 0.15f), fill)
+            c.drawOval(RectF(sx + r1 * 0.3f, y - r2 * 0.7f, sx + r1 * 1.45f, y + r2 * 0.3f), fill)
+        }
         fill.shader = null
     }
 
