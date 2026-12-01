@@ -166,6 +166,16 @@ class GameView(context: Context) : View(context) {
     private val sound = SoundFx(context.applicationContext)
 
     init {
+        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            try {
+                val sw = java.io.StringWriter()
+                e.printStackTrace(java.io.PrintWriter(sw))
+                java.io.File(context.filesDir, "crash.log")
+                    .appendText("time=" + System.currentTimeMillis() + " thread=" + thread.name + "\n" + sw + "\n")
+            } catch (_: Exception) {
+            }
+            android.util.Log.e("Tilkayo", "FATAL", e)
+        }
         isFocusable = true
         bmpA = loadAsset("tilkayo_a.png")
         bmpB = loadAsset("tilkayo_b.png")
@@ -891,11 +901,11 @@ class GameView(context: Context) : View(context) {
         worldName = if (levelKind == 0) {
             val a = arrayOf("Луна", "Остров", "Скала", "Туман", "Заря", "Гром", "Тихий", "Вольный", "Медовый", "Янтарный")
             val b = arrayOf("дол", "край", "лес", "поле", "холм", "берег")
-            a[abs(p.nextInt()) % a.size] + "-" + b[abs(p.nextInt()) % b.size]
+            a[p.nextInt(a.size)] + "-" + b[p.nextInt(b.size)]
         } else {
             val c = arrayOf("Глубь", "Жила", "Тьма", "Звон", "Эхо")
             val d = arrayOf("шахта", "рудник", "грот", "туннель")
-            c[abs(p.nextInt()) % c.size] + "-" + d[abs(p.nextInt()) % d.size]
+            c[p.nextInt(c.size)] + "-" + d[p.nextInt(d.size)]
         }
     }
 
