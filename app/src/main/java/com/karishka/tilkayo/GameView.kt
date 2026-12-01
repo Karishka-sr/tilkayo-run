@@ -106,6 +106,7 @@ class GameView(context: Context) : View(context) {
     private var joyOy = 0f
     private var joyOn = false
     private var joyDx = 0f
+    private var jumpQueued = false
     private var joyDy = 0f
     private var mineTick = 0f
     private var attackCd = 0f
@@ -427,9 +428,13 @@ class GameView(context: Context) : View(context) {
                 p.color = if (Math.random() < 0.5) dark else light
                 c.drawRect(r, rr, min(16f, r + 1f), min(16f, rr + 1f), p)
             }
+            // Terraria-фаска: свет сверху-слева, тень снизу-справа
             p.color = dark
-            c.drawRect(0f, 0f, s, 1f, p); c.drawRect(0f, 0f, 1f, s, p)
-            c.drawRect(s - 1f, 0f, s, s, p); c.drawRect(0f, s - 1f, s, s, p)
+            c.drawRect(0f, s - 1f, s, s, p)
+            c.drawRect(s - 1f, 0f, s, s, p)
+            p.color = light
+            c.drawRect(0f, 0f, s, 1f, p)
+            c.drawRect(0f, 0f, 1f, s, p)
             if (b == WOOD || b == BAR) {
                 p.color = dark
                 c.drawRect(6f, 0f, 10f, s, p)
@@ -600,11 +605,6 @@ class GameView(context: Context) : View(context) {
             val maxD = 70f * scale
             val nx = (joyDx / maxD).coerceIn(-1f, 1f)
             hx = nx * speed
-            if (joyDy < -maxD * 0.45f && onGround) {
-                vy = -t * 14f
-                onGround = false
-                sound.tick()
-            }
         } else if (moveTgX >= 0f) {
             val tx = moveTgX * t + t / 2
             val ddx = tx - px
@@ -623,6 +623,12 @@ class GameView(context: Context) : View(context) {
             val front = cellX(xNew - hw)
             if (!solidAt(front, cellY(py - hh * 0.2f)) && !solidAt(front, cellY(py + hh * 0.4f))) px = xNew
             else px = (front + 1) * t + hw
+        }
+        if (jumpQueued && onGround) {
+            vy = -t * 14f
+            onGround = false
+            jumpQueued = false
+            sound.tick()
         }
         val grav = t * 64f
         vy += grav * dt
@@ -1264,7 +1270,7 @@ class GameView(context: Context) : View(context) {
                     }
                 }
             }
-            MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 joyOn = false
                 joyDx = 0f
                 joyDy = 0f
@@ -1298,6 +1304,7 @@ class GameView(context: Context) : View(context) {
         if (l.invBtn.contains(ux, uy)) { state = State.INVENTORY; return }
         if (l.craftBtn.contains(ux, uy)) { state = State.CRAFT; return }
         if (l.prokBtn.contains(ux, uy)) { state = State.UPGRADE; return }
+        if (l.jump.contains(ux, uy)) { jumpQueued = true; return }
         for (i in 0 until hotbarSize()) if (l.hot[i].contains(ux, uy)) {
             if (penalty > 0f && i < inv.size && isWeapon(inv[i].item)) return
             sel = if (sel == i) -1 else i
@@ -1309,6 +1316,8 @@ class GameView(context: Context) : View(context) {
         joyOy = uy
         joyDx = 0f
         joyDy = 0f
+        moveTgX = -1f
+        moveTgY = -1f
     }
 
     private fun hotbarSize(): Int = 6
@@ -1320,7 +1329,7 @@ class GameView(context: Context) : View(context) {
     // ==================== РАСКЛАДКИ ====================
     private data class HudLayout(
         val pause: RectF, val joy: RectF, val invBtn: RectF, val craftBtn: RectF,
-        val prokBtn: RectF, val hot: Array<RectF>
+        val prokBtn: RectF, val hot: Array<RectF>, val jump: RectF
     )
 
     private fun hudLayout(): HudLayout {
@@ -1335,11 +1344,13 @@ class GameView(context: Context) : View(context) {
         val pause = RectF(W - 12f * s - pz, 12f * s, W - 12f * s, 12f * s + pz)
         val joy = RectF(0f, H * 0.45f, W * 0.38f, H)
         val hot = Array(hotbarSize()) { i ->
-            val hs = 54f * s
+            val hs = 48f * s
             val gap = 8f * s
             RectF(W - (hotbarSize() - i) * (hs + gap), btnY - 12f * s - hs, W - (hotbarSize() - i - 1) * (hs + gap) - gap, btnY - 12f * s)
         }
-        return HudLayout(pause, joy, invBtn, craftBtn, prokBtn, hot)
+        // отдельная кнопка прыжка (правее над хотбаром)
+        val jump = RectF(W - 138f * s, btnY - 12f * s - 132f * s, W - 38f * s, btnY - 12f * s - 44f * s)
+        return HudLayout(pause, joy, invBtn, craftBtn, prokBtn, hot, jump)
     }
 
     private data class MenuUi(val play: RectF, val worlds: RectF, val settings: RectF, val exit: RectF, val mute: RectF, val titleY: Float, val subY: Float, val infoY: Float)
@@ -1408,10 +1419,15 @@ class GameView(context: Context) : View(context) {
                 }
                 if (torchGrid[cy][cx]) {
                     val f = sin(animTime * 5f + cx) * 2f * scale
-                    fill.color = 0xFFFFB74D.toInt()
-                    c.drawCircle(sx + t / 2, sy + t / 2, 8f * scale + f, fill)
+                    val tx = sx + t / 2
+                    val ty = sy + t / 2
+                    fill.shader = RadialGradient(tx, ty, t * 1.1f, intArrayOf(0x77FFB300.toInt(), 0x26FFB300.toInt(), 0x00FFB300.toInt()), null, Shader.TileMode.CLAMP)
+                    c.drawCircle(tx, ty, t * 1.1f, fill)
+                    fill.shader = null
+                    fill.color = 0xFFFFB300.toInt()
+                    c.drawCircle(tx, ty, 7f * scale + f, fill)
                     fill.color = 0xFFFFF59D.toInt()
-                    c.drawCircle(sx + t / 2, sy + t / 2, 4f * scale + f * 0.4f, fill)
+                    c.drawCircle(tx, ty, 3.5f * scale + f * 0.4f, fill)
                 }
             }
         }
@@ -1431,22 +1447,38 @@ class GameView(context: Context) : View(context) {
         val t = tilePx
         val sx = px + camX
         val sy = py + camY
+        val face = if (lookDir >= 0) 1 else -1
         fill.shader = null
-        fill.color = 0x44000000.toInt()
-        c.drawOval(RectF(sx - t * 0.34f, sy + t * 0.2f, sx + t * 0.34f, sy + t * 0.44f), fill)
-        fill.color = 0xFF35B25E.toInt()
-        c.drawRect(sx - t * 0.2f, sy - t * 0.28f, sx + t * 0.2f, sy + t * 0.16f, fill)
-        fill.color = 0xFF3E5FB5.toInt()
-        c.drawRect(sx - t * 0.2f, sy - t * 0.1f, sx + t * 0.2f, sy + t * 0.16f, fill)
+        // тень
+        fill.color = 0x55000000.toInt()
+        c.drawOval(RectF(sx - t * 0.36f, sy + t * 0.24f, sx + t * 0.36f, sy + t * 0.5f), fill)
+        // ноги + ботинки
+        fill.color = 0xFF5B3A1E.toInt()
+        c.drawRect(sx - t * 0.2f, sy + t * 0.02f, sx - t * 0.04f, sy + t * 0.3f, fill)
+        c.drawRect(sx + t * 0.04f, sy + t * 0.02f, sx + t * 0.2f, sy + t * 0.3f, fill)
+        fill.color = 0xFF3A3A3A.toInt()
+        c.drawRect(sx - t * 0.26f, sy + t * 0.22f, sx + t * 0.26f, sy + t * 0.32f, fill)
+        // тело (футболка)
+        fill.color = 0xFF3E8EDE.toInt()
+        c.drawRect(sx - t * 0.24f, sy - t * 0.36f, sx + t * 0.24f, sy + t * 0.06f, fill)
+        // голова
         fill.color = 0xFFE8B48C.toInt()
-        c.drawRect(sx - t * 0.17f, sy - t * 0.54f, sx + t * 0.17f, sy - t * 0.2f, fill)
+        c.drawRect(sx - t * 0.18f, sy - t * 0.62f, sx + t * 0.18f, sy - t * 0.28f, fill)
+        // волосы
         fill.color = 0xFF6E4B2C.toInt()
-        c.drawRect(sx - t * 0.17f, sy - t * 0.54f, sx + t * 0.17f, sy - t * 0.44f, fill)
-        fill.color = 0xFF1F1F1F.toInt()
-        if (lookDir >= 0) {
-            c.drawRect(sx + t * 0.05f, sy - t * 0.42f, sx + t * 0.11f, sy - t * 0.36f, fill)
-        } else {
-            c.drawRect(sx - t * 0.11f, sy - t * 0.42f, sx - t * 0.05f, sy - t * 0.36f, fill)
+        c.drawRect(sx - t * 0.18f, sy - t * 0.62f, sx + t * 0.18f, sy - t * 0.52f, fill)
+        if (face >= 0) c.drawRect(sx - t * 0.18f, sy - t * 0.62f, sx - t * 0.1f, sy - t * 0.36f, fill)
+        else c.drawRect(sx + t * 0.1f, sy - t * 0.62f, sx + t * 0.18f, sy - t * 0.36f, fill)
+        // глаз
+        fill.color = 0xFF203020.toInt()
+        if (face >= 0) c.drawRect(sx + t * 0.04f, sy - t * 0.48f, sx + t * 0.12f, sy - t * 0.42f, fill)
+        else c.drawRect(sx - t * 0.12f, sy - t * 0.48f, sx - t * 0.04f, sy - t * 0.42f, fill)
+        // предмет в руке (в сторону взгляда)
+        if (sel in 0 until inv.size) {
+            val hand = inv[sel].item
+            if (isWeapon(hand) || isTool(hand) || hand == IT_TORCH || hand == IT_BARR || isFood(hand)) {
+                drawItemIcon(c, sx + face * t * 0.42f, sy - t * 0.1f, hand)
+            }
         }
     }
 
@@ -1456,11 +1488,18 @@ class GameView(context: Context) : View(context) {
         val bmp = catBitmaps[((cat.hp.toInt() % catBitmaps.size) + catBitmaps.size) % catBitmaps.size]
         val sx = cat.x + camX
         val sy = cat.y + camY
-        val bob = sin(animTime * 7f + cat.hp) * 3f * scale
-        drawSprite(c, bmp, sx, sy + bob, t * 0.78f, cat.dir < 0)
+        val bob = sin(animTime * 6f + cat.hp) * 3f * scale
+        fill.shader = null
+        // мягкая тень под котом
+        fill.color = 0x66000000.toInt()
+        c.drawOval(RectF(sx - t * 0.5f, sy + t * 0.42f, sx + t * 0.5f, sy + t * 0.64f), fill)
+        // тёплая подсветка — кота видно на любом фоне
+        fill.color = 0x28FFD54A.toInt()
+        c.drawCircle(sx, sy + t * 0.05f, t * 0.95f, fill)
+        drawSprite(c, bmp, sx, sy - t * 0.06f + bob, t * 1.02f, cat.dir < 0)
         if (cat.hp < 3.99f) {
             drawBar(
-                c, RectF(sx - t * 0.3f, sy - t * 0.62f, sx + t * 0.3f, sy - t * 0.62f + 4f * scale),
+                c, RectF(sx - t * 0.3f, sy - t * 1.0f, sx + t * 0.3f, sy - t * 1.0f + 4f * scale),
                 cat.hp / 4f, 0xFFFF5470.toInt(), 0x66000000.toInt()
             )
         }
@@ -1537,6 +1576,7 @@ class GameView(context: Context) : View(context) {
 
         drawCatIndicators(c, s)
         drawJoystick(c, l)
+        drawJumpButton(c, l)
         if (sel in 0 until inv.size) {
             text.textAlign = Paint.Align.CENTER
             text.textSize = 12f * s
@@ -1588,8 +1628,26 @@ class GameView(context: Context) : View(context) {
         }
         text.textAlign = Paint.Align.CENTER
         text.textSize = 11f * scale
-        text.color = 0x99FFFFFF.toInt()
-        c.drawText("⬆ прыжок", bx, by - r - 14f * scale, text)
+        text.color = 0x90FFFFFF.toInt()
+        c.drawText("движение", bx, by + r + 24f * scale, text)
+    }
+
+    private fun drawJumpButton(c: Canvas, l: HudLayout) {
+        val s = scale
+        fill.shader = null
+        fill.color = 0x662E9E5B.toInt()
+        stroke.color = 0x99FFFFFF.toInt()
+        stroke.strokeWidth = 2f * s
+        c.drawRoundRect(l.jump, 20f * s, 20f * s, fill)
+        c.drawRoundRect(l.jump, 20f * s, 20f * s, stroke)
+        text.textAlign = Paint.Align.CENTER
+        text.color = 0xFFFFFFFF.toInt()
+        text.isFakeBoldText = true
+        text.textSize = 15f * s
+        c.drawText("▲", l.jump.centerX(), l.jump.centerY() - 3f * s, text)
+        text.textSize = 11f * s
+        c.drawText("ПРЫЖОК", l.jump.centerX(), l.jump.centerY() + 15f * s, text)
+        text.isFakeBoldText = false
     }
 
     private fun drawCatIndicators(c: Canvas, s: Float) {
@@ -1639,20 +1697,118 @@ class GameView(context: Context) : View(context) {
 
     private fun drawItemIcon(c: Canvas, cx: Float, cy: Float, item: Int) {
         val s = scale
-        val r = min(20f * s, 20f * s)
+        val r = min(21f * s, 21f * s)
         fill.shader = null
-        fill.color = itemColor(item)
+        fill.color = 0xFF1E2A23.toInt()
         val rect = RectF(cx - r, cy - r, cx + r, cy + r)
-        c.drawRoundRect(rect, 5f * s, 5f * s, fill)
-        stroke.color = 0x44000000.toInt()
-        stroke.strokeWidth = 1f
-        c.drawRoundRect(rect, 5f * s, 5f * s, stroke)
-        text.textAlign = Paint.Align.CENTER
-        text.color = if (Color.luminance(itemColor(item)) > 0.5f) 0xFF1A1A1A.toInt() else 0xFFFFFFFF.toInt()
-        text.isFakeBoldText = true
-        text.textSize = 15f * s
-        c.drawText(itemGlyph(item), cx, cy + 5f * s, text)
-        text.isFakeBoldText = false
+        c.drawRoundRect(rect, 6f * s, 6f * s, fill)
+        when {
+            item in 1..13 -> {
+                val tex = tileTex[item]
+                if (tex != null) {
+                    c.drawBitmap(tex, null, RectF(cx - r * 0.9f, cy - r * 0.9f, cx + r * 0.9f, cy + r * 0.9f), fill)
+                }
+            }
+            item == IT_BARR -> {
+                stroke.color = 0xFFB08968.toInt()
+                stroke.strokeWidth = r * 0.5f
+                c.drawLine(cx - r * 0.6f, cy - r * 0.9f, cx - r * 0.6f, cy + r * 0.9f, stroke)
+                c.drawLine(cx, cy - r * 0.95f, cx, cy + r * 0.95f, stroke)
+                c.drawLine(cx + r * 0.6f, cy - r * 0.9f, cx + r * 0.6f, cy + r * 0.9f, stroke)
+            }
+            item == IT_TORCH -> {
+                stroke.color = 0xFF8D6E63.toInt()
+                stroke.strokeWidth = r * 0.28f
+                c.drawLine(cx, cy + r * 0.8f, cx, cy - r * 0.35f, stroke)
+                fill.color = 0xFFFFB300.toInt()
+                c.drawCircle(cx, cy - r * 0.58f, r * 0.44f, fill)
+                fill.color = 0xFFFFE082.toInt()
+                c.drawCircle(cx, cy - r * 0.58f, r * 0.2f, fill)
+            }
+            isTool(item) -> drawToolIcon(c, cx, cy, item, r)
+            else -> {
+                val emo = foodIcon(item)
+                text.textAlign = Paint.Align.CENTER
+                if (emo.isNotEmpty()) {
+                    text.textSize = r * 1.35f
+                    text.color = 0xFFFFFFFF.toInt()
+                    c.drawText(emo, cx, cy + r * 0.42f, text)
+                } else {
+                    text.color = if (Color.luminance(itemColor(item)) > 0.5f) 0xFF1A1A1A.toInt() else 0xFFFFFFFF.toInt()
+                    text.isFakeBoldText = true
+                    text.textSize = r * 0.9f
+                    c.drawText(itemGlyph(item), cx, cy + r * 0.38f, text)
+                    text.isFakeBoldText = false
+                }
+            }
+        }
+        stroke.color = 0x66000000.toInt()
+        stroke.strokeWidth = 1.5f * s
+        c.drawRoundRect(rect, 6f * s, 6f * s, stroke)
+    }
+
+    private fun isTool(i: Int): Boolean = i in 101..135
+
+    private fun toolHeadColor(i: Int): Int = when (toolTier(i)) {
+        1 -> 0xFF8D5A27.toInt()
+        2 -> 0xFF9E9E9E.toInt()
+        3 -> 0xFFC9D2DE.toInt()
+        4 -> 0xFFFFD54A.toInt()
+        else -> 0xFF67E8F9.toInt()
+    }
+
+    private fun foodIcon(item: Int): String {
+        val idx = item - FOOD_BASE
+        if (idx !in 0..59) return ""
+        val icons = arrayOf(
+            "🍎", "🍎", "🥩", "🍖", "🍗", "🍞", "🍪", "🥕", "🥔", "🥕",
+            "🍉", "🍓", "🍓", "🍄", "🎃", "🍰", "🍲", "🐟", "🐟", "🐟",
+            "🐟", "🥩", "🍖", "🍗", "💀", "🐠", "🍹", "🍣", "🍕", "🌯",
+            "🍲", "🥟", "🥞", "🧀", "🥛", "🥚", "🥚", "🍳", "🍰", "🍦",
+            "🍫", "🍫", "🍬", "🍬", "🍩", "🥐", "🍔", "🍟", "🍿", "🥔",
+            "🥜", "🍇", "🍌", "🍊", "🍇", "🍒", "🍓", "🍯", "🧪"
+        )
+        return icons[idx]
+    }
+
+    private fun drawToolIcon(c: Canvas, cx: Float, cy: Float, item: Int, r: Float) {
+        val kind = toolKind(item)
+        val head = toolHeadColor(item)
+        val handle = 0xFF7A4A21.toInt()
+        if (kind == 4) {
+            fill.color = head
+            c.drawRect(cx - r * 0.16f, cy - r, cx + r * 0.16f, cy + r * 0.22f, fill)
+            fill.color = 0xFFB8860B.toInt()
+            c.drawRect(cx - r * 0.5f, cy + r * 0.22f, cx + r * 0.5f, cy + r * 0.42f, fill)
+            fill.color = handle
+            c.drawRect(cx - r * 0.14f, cy + r * 0.42f, cx + r * 0.14f, cy + r, fill)
+            fill.color = 0xCCFFFFFF.toInt()
+            c.drawRect(cx - r * 0.16f, cy - r, cx - r * 0.05f, cy + r * 0.22f, fill)
+            return
+        }
+        c.save()
+        c.translate(cx, cy)
+        val rot = when (kind) { 1 -> 100f; 3 -> 38f; else -> 0f }
+        c.rotate(rot)
+        fill.color = handle
+        c.drawRect(-r * 0.85f, -r * 0.11f, r * 0.85f, r * 0.11f, fill)
+        when (kind) {
+            2 -> {
+                fill.color = head
+                c.drawRect(r * 0.3f, -r * 0.42f, r * 0.85f, r * 0.42f, fill)
+            }
+            3 -> {
+                fill.color = head
+                c.drawRect(r * 0.2f, -r * 0.55f, r * 0.62f, 0f, fill)
+            }
+            else -> {
+                fill.color = head
+                c.drawRect(r * 0.3f, -r * 0.6f, r * 0.45f, r * 0.6f, fill)
+                c.drawRect(r * 0.45f, -r * 0.6f, r * 0.8f, -r * 0.42f, fill)
+                c.drawRect(r * 0.45f, r * 0.42f, r * 0.8f, r * 0.6f, fill)
+            }
+        }
+        c.restore()
     }
 
     private fun drawPauseIcon(c: Canvas, r: RectF) {
@@ -1704,12 +1860,34 @@ class GameView(context: Context) : View(context) {
                 intArrayOf(0xFF4A3626.toInt(), 0xFF2B1F16.toInt()), null, Shader.TileMode.CLAMP)
             c.drawRect(0f, surfScreenY, W, H, fill)
             fill.shader = null
+            drawRockSpeckles(c, surfScreenY)
         } else {
             fill.shader = LinearGradient(0f, 0f, 0f, H,
                 intArrayOf(0xFF33241A.toInt(), 0xFF1A0F0A.toInt()), null, Shader.TileMode.CLAMP)
             c.drawRect(0f, 0f, W, H, fill)
             fill.shader = null
+            drawRockSpeckles(c, 0f)
         }
+    }
+
+    private fun drawRockSpeckles(c: Canvas, topY: Float) {
+        if (worldSeed == 0L) return
+        val rnd = java.util.Random(worldSeed)
+        fill.color = 0x16FFFFFF.toInt()
+        repeat(70) {
+            val fx = rnd.nextFloat() * W
+            val fy = topY + rnd.nextFloat() * (H - topY)
+            val sz = (2f + rnd.nextFloat() * 4f) * scale
+            c.drawRect(fx, fy, fx + sz, fy + sz, fill)
+        }
+        fill.color = 0x14000000.toInt()
+        repeat(70) {
+            val fx = rnd.nextFloat() * W
+            val fy = topY + rnd.nextFloat() * (H - topY)
+            val sz = (2f + rnd.nextFloat() * 4f) * scale
+            c.drawRect(fx, fy, fx + sz, fy + sz, fill)
+        }
+        fill.shader = null
     }
 
     private fun drawClouds(c: Canvas, skyBottom: Float) {
