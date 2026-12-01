@@ -126,6 +126,8 @@ class GameView(context: Context) : View(context) {
     private val cats = ArrayList<Cat>()
     private var spawnTimer = 0f
     private var grace = 0f
+    private var penalty = 0f
+    private var msgShow = 0f
     private var catCount = 3
 
     private val particles = ArrayList<Particle>()
@@ -282,6 +284,8 @@ class GameView(context: Context) : View(context) {
         if (toolKind(i) != 4) return 2
         return if (tt in 1..5) intArrayOf(3, 4, 6, 7, 11)[tt - 1] else 2
     }
+
+    private fun isWeapon(i: Int): Boolean = toolKind(i) == 4
 
     // ==================== ЕДА (60 видов) ====================
     private class Food(val name: String, val hunger: Int, val heal: Int)
@@ -512,6 +516,26 @@ class GameView(context: Context) : View(context) {
             fill.color = Color.argb((flash * 150f).toInt().coerceIn(0, 255), 255, 40, 60)
             c.drawRect(0f, 0f, W, H, fill)
         }
+        if (msgShow > 0f) {
+            val a = (msgShow / 3f).coerceIn(0f, 1f)
+            fill.shader = null
+            fill.color = Color.argb((a * 205f).toInt().coerceIn(0, 255), 90, 0, 0)
+            val bw = min(W * 0.92f, 440f * scale)
+            val mr = RectF(W / 2f - bw / 2, H * 0.28f, W / 2f + bw / 2, H * 0.28f + 100f * scale)
+            c.drawRoundRect(mr, 16f * scale, 16f * scale, fill)
+            stroke.color = Color.argb((a * 255f).toInt().coerceIn(0, 255), 255, 80, 90)
+            stroke.strokeWidth = 2.5f * scale
+            c.drawRoundRect(mr, 16f * scale, 16f * scale, stroke)
+            text.textAlign = Paint.Align.CENTER
+            text.isFakeBoldText = true
+            text.color = 0xFFFF7B85.toInt()
+            text.textSize = 18f * scale
+            c.drawText("🚫 ЗАПРЕЩЕНО БИТЬ КОШЕК!", W / 2f, mr.top + 36f * scale, text)
+            text.textSize = 13f * scale
+            text.color = 0xFFBFEFFF.toInt()
+            c.drawText("Они милые! 💔 -50 HP • оружие заблокировано 10 с", W / 2f, mr.top + 62f * scale, text)
+            text.isFakeBoldText = false
+        }
         if (fpsOn) {
             fpsFrames++
             fpsTime += dt
@@ -547,6 +571,8 @@ class GameView(context: Context) : View(context) {
 
     private fun grawDecreases(dt: Float) {
         if (grace > 0f) grace = max(0f, grace - dt)
+        if (penalty > 0f) penalty = max(0f, penalty - dt)
+        if (msgShow > 0f) msgShow = max(0f, msgShow - dt)
     }
 
     // ==================== ИГРОК ====================
@@ -771,11 +797,20 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun hitCat(cat: Cat) {
+        if (penalty > 0f) return
         val dmg = swordDmg(handItem()) + upg[3]
         cat.hp -= dmg
         spawnBurst(cat.x, cat.y, 0xFFFF6B81.toInt())
         sound.hit()
         if (cat.hp <= 0) killCat(cat)
+        catPenalty()
+    }
+
+    private fun catPenalty() {
+        penalty = 10f
+        msgShow = 3f
+        if (sel in 0 until inv.size && isWeapon(inv[sel].item)) sel = -1
+        damagePlayer(50f)
     }
 
     private fun killCat(c: Cat) {
@@ -1140,7 +1175,11 @@ class GameView(context: Context) : View(context) {
         if (l.invBtn.contains(ux, uy)) { state = State.INVENTORY; return }
         if (l.craftBtn.contains(ux, uy)) { state = State.CRAFT; return }
         if (l.prokBtn.contains(ux, uy)) { state = State.UPGRADE; return }
-        for (i in 0 until hotbarSize()) if (l.hot[i].contains(ux, uy)) { sel = if (sel == i) -1 else i; return }
+        for (i in 0 until hotbarSize()) if (l.hot[i].contains(ux, uy)) {
+            if (penalty > 0f && i < inv.size && isWeapon(inv[i].item)) return
+            sel = if (sel == i) -1 else i
+            return
+        }
         if (!l.joy.contains(ux, uy)) { tapOnBoard(x, y); return }
         joyOn = true
         joyOx = ux
@@ -1348,12 +1387,26 @@ class GameView(context: Context) : View(context) {
             text.isFakeBoldText = false
         }
 
+        if (penalty > 0f) {
+            text.textAlign = Paint.Align.CENTER
+            text.isFakeBoldText = true
+            text.color = 0xFFFF5470.toInt()
+            text.textSize = 18f * s
+            c.drawText("💔 Нельзя бить котиков! -50 HP. Оружие: " + penalty.toInt() + " с", W / 2f, 118f * s, text)
+            text.isFakeBoldText = false
+        }
+
         drawJoystick(c, l)
         if (sel in 0 until inv.size) {
             text.textAlign = Paint.Align.CENTER
             text.textSize = 12f * s
             text.color = 0xFFFFFFFF.toInt()
-            c.drawText(itemName(inv[sel].item) + (if (isFood(inv[sel].item)) "  [Съесть → в рюкзаке]" else ""), W / 2f, l.craftBtn.bottom + 16f * s, text)
+            val warn = when {
+            isFood(inv[sel].item) -> "  [Съесть → в рюкзаке]"
+            isWeapon(inv[sel].item) -> "  ⚠ удар = -50 HP, блок оружия 10с"
+            else -> ""
+        }
+            c.drawText(itemName(inv[sel].item) + warn, W / 2f, l.craftBtn.bottom + 16f * s, text)
         }
         drawHotbar(c, l)
         drawButton(c, l.invBtn, "Сумка", BtnStyle.SECONDARY)
@@ -1848,7 +1901,11 @@ class GameView(context: Context) : View(context) {
 
     private fun invTap(x: Float, y: Float) {
         val slots = invSlotRects()
-        for (i in 0 until 16) if (slots[i].contains(x, y)) { sel = if (i < inv.size) i else sel; return }
+        for (i in 0 until 16) if (slots[i].contains(x, y)) {
+            if (penalty > 0f && i < inv.size && isWeapon(inv[i].item)) { return }
+            sel = if (i < inv.size) i else sel
+            return
+        }
         val u = invUi()
         if (sel in 0 until inv.size) {
             if (isFood(inv[sel].item) && u.eat.contains(x, y)) { eatItem(sel); return }
