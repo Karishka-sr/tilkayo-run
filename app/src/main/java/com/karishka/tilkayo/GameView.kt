@@ -99,7 +99,7 @@ class GameView(context: Context) : View(context) {
     private var level = 1
     private var nextNeed = 30f
     private var points = 0
-    private val upg = IntArray(6)
+    private val upg = IntArray(7)
     private var moveTgX = -1f
     private var moveTgY = -1f
     private var joyOx = 0f
@@ -124,12 +124,18 @@ class GameView(context: Context) : View(context) {
     private var scroll = 0
 
     // ---- коты ----
-    private class Cat(var x: Float, var y: Float, var hp: Float, var calm: Float, var atCd: Float, var dir: Int, var vy: Float)
+    private class Cat(var x: Float, var y: Float, var hp: Float, var calm: Float, var atCd: Float, var dir: Int, var vy: Float) {
+        var tame = false
+        var petRe = 0f
+    }
     private val cats = ArrayList<Cat>()
     private var spawnTimer = 0f
     private var grace = 0f
     private var penalty = 0f
     private var msgShow = 0f
+    private var msgTitle = "🚫 ЗАПРЕЩЕНО БИТЬ КОШЕК!"
+    private var msgSub = "Они милые! 💔 -50 HP • оружие заблокировано 10 с"
+    private var treasureLeft = 0
     private var catCount = 3
     private var surfaceTop = IntArray(0)
     private var surfaceMean = 0
@@ -140,6 +146,9 @@ class GameView(context: Context) : View(context) {
     private var runStXp = 0f
     private var tutorialT = 0f
     private var miniBmp: Bitmap? = null
+    private var vignette: Paint? = null
+    private var lastSaveT = 0f
+    private var worldName = ""
 
     private val particles = ArrayList<Particle>()
     private class Particle(var x: Float, var y: Float, var vx: Float, var vy: Float, var life: Float, var t: Float, var color: Int, var size: Float)
@@ -152,7 +161,7 @@ class GameView(context: Context) : View(context) {
     private var bmpA: Bitmap? = null
     private var bmpB: Bitmap? = null
     private val catBitmaps = ArrayList<Bitmap>()
-    private val tileTex = arrayOfNulls<Bitmap>(14)
+    private val tileTex = arrayOfNulls<Bitmap>(16)
 
     private val sound = SoundFx(context.applicationContext)
 
@@ -189,6 +198,7 @@ class GameView(context: Context) : View(context) {
         upg[3] = prefs.getInt("upg3", 0).coerceIn(0, 10)
         upg[4] = prefs.getInt("upg4", 0).coerceIn(0, 10)
         upg[5] = prefs.getInt("upg5", 0).coerceIn(0, 10)
+        upg[6] = prefs.getInt("upg6", 0).coerceIn(0, 10)
         level = prefs.getInt("level", 1).coerceAtLeast(1)
         xp = prefs.getFloat("xp", 0f)
         points = prefs.getInt("points", 0).coerceAtLeast(0)
@@ -225,6 +235,7 @@ class GameView(context: Context) : View(context) {
         const val OBSIDIAN = 11
         const val BEDROCK = 12
         const val BAR = 13
+        const val CHEST = 15
 
         const val IT_PICK_WOOD = 101
         const val IT_SHO_WOOD = 111
@@ -238,14 +249,14 @@ class GameView(context: Context) : View(context) {
     private fun blockHardness(b: Int): Float = when (b) {
         DIRT -> 1.5f; STONE -> 3f; WOOD -> 2f; COAL -> 3f; IRON -> 4f; GOLD -> 5f
         EMERALD -> 5.5f; DIAMOND -> 6f; REDSTONE -> 4.5f; LAPIS -> 4.5f
-        OBSIDIAN -> 12f; BEDROCK -> 1e9f; BAR -> 35f; else -> 0f
+        OBSIDIAN -> 12f; BEDROCK -> 1e9f; BAR -> 35f; CHEST -> 2f; else -> 0f
     }
 
     private fun blockName(b: Int): String = when (b) {
         DIRT -> "Дёрн"; STONE -> "Камень"; WOOD -> "Дерево"; COAL -> "Уголь"; IRON -> "Железо"
         GOLD -> "Золото"; EMERALD -> "Изумруд"; DIAMOND -> "Алмаз"; REDSTONE -> "Редстоун"
         LAPIS -> "Лазурит"; OBSIDIAN -> "Обсидиан"; BEDROCK -> "Бедрок"; BAR -> "Баррикада"
-        else -> "Пол"
+        CHEST -> "Сундук сокровищ"; else -> "Пол"
     }
 
     private fun blockColor(b: Int): Int = when (b) {
@@ -253,7 +264,7 @@ class GameView(context: Context) : View(context) {
         COAL -> 0xFF303030.toInt(); IRON -> 0xFFD8CDC4.toInt(); GOLD -> 0xFFFFD54A.toInt()
         EMERALD -> 0xFF4FC98A.toInt(); DIAMOND -> 0xFF6FE3FF.toInt(); REDSTONE -> 0xFFE0515B.toInt()
         LAPIS -> 0xFF3F6FB5.toInt(); OBSIDIAN -> 0xFF241a3b.toInt(); BEDROCK -> 0xFF3A3A3A.toInt()
-        BAR -> 0xFFA1887F.toInt(); else -> 0xFF4C8C3F.toInt()
+        BAR -> 0xFFA1887F.toInt(); CHEST -> 0xFFB8802F.toInt(); else -> 0xFF4C8C3F.toInt()
     }
 
     private fun isOre(b: Int): Boolean = b in COAL..LAPIS
@@ -378,7 +389,7 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun itemColor(i: Int): Int = when {
-        i in 1..13 -> blockColor(i)
+        i in 1..13 || i == CHEST -> blockColor(i)
         toolKind(i) == 1 -> 0xFFB0BEC5.toInt()
         toolKind(i) == 2 -> 0xFFB0BEC5.toInt()
         toolKind(i) == 3 -> 0xFF8D6E63.toInt()
@@ -412,6 +423,20 @@ class GameView(context: Context) : View(context) {
         val p = Paint()
         p.color = base
         c.drawRect(0f, 0f, s, s, p)
+        if (b == CHEST) {
+            // золотой сундук с замком
+            p.color = 0xFFB8802F.toInt()
+            c.drawRect(2f, 4f, 14f, 14f, p)
+            p.color = 0xFF8A5A22.toInt()
+            c.drawRect(2f, 4f, 14f, 6f, p)
+            p.color = 0xFFFFD54A.toInt()
+            c.drawRect(4f, 6f, 12f, 12f, p)
+            p.color = 0xFF6E4A1E.toInt()
+            c.drawRect(7f, 6f, 9f, 10f, p)
+            p.color = 0xFFFFF3B0.toInt()
+            c.drawRect(4f, 6f, 5f, 12f, p)
+            return bmp
+        }
         if (b == FLOOR) {
             p.color = dark
             for (yy in 0 until 4) for (xx in 0 until 4) {
@@ -480,7 +505,10 @@ class GameView(context: Context) : View(context) {
         fx1 = W - fx0
         fy0 = max(24f * scale, H * 0.05f)
         fy1 = H - fy0
-        for (b in 0..13) tileTex[b] = genTileTex(b)
+        for (b in 0..15) tileTex[b] = genTileTex(b)
+        vignette = Paint().apply {
+            shader = RadialGradient(W / 2f, H / 2f, max(W, H) * 0.7f, intArrayOf(0x00000000.toInt(), 0x40000000.toInt()), floatArrayOf(0.58f, 1f), Shader.TileMode.CLAMP)
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -545,10 +573,10 @@ class GameView(context: Context) : View(context) {
             text.isFakeBoldText = true
             text.color = 0xFFFF7B85.toInt()
             text.textSize = 18f * scale
-            c.drawText("🚫 ЗАПРЕЩЕНО БИТЬ КОШЕК!", W / 2f, mr.top + 36f * scale, text)
+            c.drawText(msgTitle, W / 2f, mr.top + 36f * scale, text)
             text.textSize = 13f * scale
             text.color = 0xFFBFEFFF.toInt()
-            c.drawText("Они милые! 💔 -50 HP • оружие заблокировано 10 с", W / 2f, mr.top + 62f * scale, text)
+            c.drawText(msgSub, W / 2f, mr.top + 62f * scale, text)
             text.isFakeBoldText = false
         }
         if (fpsOn) {
@@ -573,6 +601,7 @@ class GameView(context: Context) : View(context) {
         if (state == State.PLAY && alive) {
             t += dt
             gameStartT += dt
+            if (gameStartT - lastSaveT >= 30f) { lastSaveT = gameStartT; saveProgress() }
             xp += dt * 3f
             giveXp(0f)
             updatePlayer(dt)
@@ -702,6 +731,7 @@ class GameView(context: Context) : View(context) {
         runKills = 0
         runStXp = xp
         tutorialT = if (levelKind == 0 && levelIdx == 1) 16f else 0f
+        lastSaveT = 0f
         val sc = mapW / 2
         val ss = if (surfaceTop.size > sc) surfaceTop[sc] else 40
         px = sc * tilePx + tilePx / 2f
@@ -818,8 +848,55 @@ class GameView(context: Context) : View(context) {
                 if (map[cycell][cxcell] != BEDROCK) map[cycell][cxcell] = FLOOR
             }
         }
+        // сундуки-сокровища (секретные локации)
+        treasureLeft = 0
+        if (levelKind == 0) {
+            repeat(1 + levelIdx / 20) {
+                val cx = 5 + p.nextInt(mapW - 10)
+                val ty = surfaceTop.getOrElse(cx) { 40 }
+                if (ty in 5..mapH - 4 && map[ty][cx] == DIRT && map[ty - 1][cx] == FLOOR) {
+                    map[ty][cx] = CHEST
+                    treasureLeft++
+                }
+            }
+        } else {
+            repeat(1 + levelIdx / 30) {
+                val cx = 4 + p.nextInt(mapW - 8)
+                for (cy in mapH / 2 until mapH - 4) {
+                    if (map[cy][cx] == STONE && map[cy - 1][cx] == FLOOR) {
+                        map[cy][cx] = CHEST
+                        treasureLeft++
+                        break
+                    }
+                }
+            }
+        }
+        if (levelKind == 0) {
+            // сталактиты в пещерах — не дают проходу стать скучным
+            var decoLeft = 26
+            var guard = 0
+            while (decoLeft > 0 && guard < 700) {
+                guard++
+                val cx = 2 + p.nextInt(mapW - 4)
+                val cy = 6 + p.nextInt(mapH - 14)
+                if (map[cy][cx] != FLOOR || map[cy - 1][cx] == FLOOR) continue
+                if (map[cy + 1][cx] != FLOOR || map[cy + 4][cx] != FLOOR) continue
+                map[cy][cx] = STONE
+                if (p.nextBoolean()) map[cy + 1][cx] = STONE
+                decoLeft--
+            }
+        }
         goalNeed = if (levelKind == 0) 16 else 14
         catCount = if (levelKind == 0) 2 + levelIdx / 12 else 2 + levelIdx / 6
+        worldName = if (levelKind == 0) {
+            val a = arrayOf("Луна", "Остров", "Скала", "Туман", "Заря", "Гром", "Тихий", "Вольный", "Медовый", "Янтарный")
+            val b = arrayOf("дол", "край", "лес", "поле", "холм", "берег")
+            a[abs(p.nextInt()) % a.size] + "-" + b[abs(p.nextInt()) % b.size]
+        } else {
+            val c = arrayOf("Глубь", "Жила", "Тьма", "Звон", "Эхо")
+            val d = arrayOf("шахта", "рудник", "грот", "туннель")
+            c[abs(p.nextInt()) % c.size] + "-" + d[abs(p.nextInt()) % d.size]
+        }
     }
 
     private fun carveCaves(p: java.util.Random, count: Int, steps: Int) {
@@ -852,6 +929,7 @@ class GameView(context: Context) : View(context) {
         b == WOOD -> 0xFF5C4425.toInt()
         b == DIRT -> if (cy > 0 && map[cy - 1][cx] == FLOOR) 0xFF5DB844.toInt() else 0xFF8B6B43.toInt()
         b == BAR -> 0xFFB08968.toInt()
+        b == CHEST -> 0xFFFFD75E.toInt()
         isOre(b) -> 0xFFE8C435.toInt()
         else -> 0xFF7C8790.toInt()
     }
@@ -920,6 +998,10 @@ class GameView(context: Context) : View(context) {
         val cx = cellX(wx)
         val cy = cellY(wy)
         if (cx < 0 || cy < 0 || cx >= mapW || cy >= mapH) return
+        if (isFishFood(handItem())) {
+            val cand = cats.find { !it.tame && cellX(it.x) == cx && cellY(it.y) == cy }
+            if (cand != null) { tameCat(cand); return }
+        }
         val pcx = playerCellX()
         val pcy = playerCellY()
         val dist = max(abs(cx - pcx), abs(cy - pcy))
@@ -970,9 +1052,19 @@ class GameView(context: Context) : View(context) {
         miniPaintCell(cx, cy)
         spawnBurst(wx, wy, blockColor(b))
         if (b != BAR) {
-            addItem(b, 1)
-            if (isOre(b)) { oreMined++; giveXp(4f) } else giveXp(1f)
-            goal++
+            if (b == CHEST) {
+                treasureLeft = max(0, treasureLeft - 1)
+                goal++
+                giveXp(40f)
+                msgShow = 2.8f
+                msgTitle = "🎁 СОКРОВИЩЕ! +40 XP"
+                msgSub = "Держи самоцвет!"
+                addItem(if (Math.random() < 0.5) EMERALD else DIAMOND, 1)
+            } else {
+                addItem(b, 1)
+                if (isOre(b)) { oreMined++; giveXp(4f) } else giveXp(1f)
+                goal++
+            }
         } else {
             addItem(WOOD, 1)
             giveXp(1f)
@@ -1013,6 +1105,8 @@ class GameView(context: Context) : View(context) {
     private fun catPenalty() {
         penalty = 10f
         msgShow = 3f
+        msgTitle = "🚫 ЗАПРЕЩЕНО БИТЬ КОШЕК!"
+        msgSub = "Они милые! 💔 -50 HP • оружие заблокировано 10 с"
         if (sel in 0 until inv.size && isWeapon(inv[sel].item)) sel = -1
         damagePlayer(50f)
     }
@@ -1160,7 +1254,27 @@ class GameView(context: Context) : View(context) {
                 c.y = fy
             }
             // погоня по земле
-            if (chase && dist > t * 0.5f) {
+            if (c.tame) {
+                val push = when {
+                    dist > t * 3.2f -> 1f
+                    dist < t * 1.4f -> -1f
+                    else -> 0f
+                }
+                if (push != 0f) {
+                    val dir = if (pdx * push > 0f) 1 else -1
+                    c.dir = dir
+                    val xn = c.x + dir * catSpeed * 0.9f * dt
+                    val front = cellX(xn + dir * hw)
+                    if (!solidAt(front, cellY(c.y - hh * 0.2f)) && !solidAt(front, cellY(c.y + hh * 0.3f))) c.x = xn
+                    else if (grounded) c.vy = -t * 13f
+                }
+                c.petRe += dt
+                if (c.petRe >= 8f) {
+                    c.petRe = 0f
+                    giveXp(1f)
+                    spawnBurst(c.x, c.y - t * 0.4f, 0xFFFF6B81.toInt())
+                }
+            } else if (chase && dist > t * 0.5f) {
                 val dir = if (pdx > 0f) 1 else -1
                 c.dir = dir
                 val xn = c.x + dir * catSpeed * dt
@@ -1176,27 +1290,29 @@ class GameView(context: Context) : View(context) {
             // грызёт баррикады
             val ccx = cellX(c.x)
             val ccy = cellY(c.y)
-            for ((dx, dy) in listOf(0 to 1, 1 to 0, -1 to 0)) {
-                val bx = ccx + dx
-                val by = ccy + dy
-                if (bx in 0 until mapW && by in 0 until mapH && map[by][bx] == BAR) {
-                    blockDmg[by][bx] += 3f * dt
-                    if (blockDmg[by][bx] >= 35f) {
-                        blockDmg[by][bx] = 0f
-                        map[by][bx] = FLOOR
-                        miniPaintCell(bx, by)
-                        addItem(WOOD, 1)
-                        spawnBurst(bx * t + t / 2, by * t + t / 2, blockColor(BAR))
+            if (!c.tame) {
+                for ((dx, dy) in listOf(0 to 1, 1 to 0, -1 to 0)) {
+                    val bx = ccx + dx
+                    val by = ccy + dy
+                    if (bx in 0 until mapW && by in 0 until mapH && map[by][bx] == BAR) {
+                        blockDmg[by][bx] += 3f * dt
+                        if (blockDmg[by][bx] >= 35f) {
+                            blockDmg[by][bx] = 0f
+                            map[by][bx] = FLOOR
+                            miniPaintCell(bx, by)
+                            addItem(WOOD, 1)
+                            spawnBurst(bx * t + t / 2, by * t + t / 2, blockColor(BAR))
+                        }
+                        break
                     }
-                    break
                 }
             }
             // атака игрока
-            if (dist < t * 0.7f && abs(pdy) < t * 1.1f) {
+            if (!c.tame && dist < t * 0.7f && abs(pdy) < t * 1.1f) {
                 c.atCd = max(0f, c.atCd - dt)
                 if (c.atCd <= 0f) {
                     c.atCd = 0.8f
-                    damagePlayer(4f + levelIdx * 0.03f)
+                    damagePlayer((4f + levelIdx * 0.03f) * (1f - upg[6] * 0.05f))
                     val sd = if (pdx > 0) 1 else -1
                     px += sd * t * 0.35f
                 }
@@ -1207,6 +1323,7 @@ class GameView(context: Context) : View(context) {
     private fun damagePlayer(v: Float) {
         hp -= v
         flash = 1f
+        if (shakeOn) shake = 1f
         if (hp <= 0f) {
             hp = 0f
             alive = false
@@ -1254,6 +1371,14 @@ class GameView(context: Context) : View(context) {
 
     private fun abs(v: Float): Float = if (v < 0f) -v else v
     private fun abs(v: Int): Int = if (v < 0) -v else v
+
+    private fun lerpColor(a: Int, b: Int, f: Float): Int {
+        val k = f.coerceIn(0f, 1f)
+        val r = (Color.red(a) + (Color.red(b) - Color.red(a)) * k).toInt()
+        val g = (Color.green(a) + (Color.green(b) - Color.green(a)) * k).toInt()
+        val bl = (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * k).toInt()
+        return Color.rgb(r, g, bl)
+    }
 
     // ==================== UI HELPERS ====================
     private inline fun uiZone(c: Canvas, draw: (Canvas) -> Unit) {
@@ -1397,6 +1522,24 @@ class GameView(context: Context) : View(context) {
         moveTgY = -1f
     }
 
+    private fun isFishFood(item: Int): Boolean {
+        val idx = item - FOOD_BASE
+        return idx in 17..20 || idx == 25
+    }
+
+    private fun tameCat(c: Cat) {
+        c.tame = true
+        c.calm = 0f
+        c.petRe = 0f
+        removeItem(handItem(), 1)
+        giveXp(10f)
+        msgShow = 2.5f
+        msgTitle = "😻 Котик стал твоим другом!"
+        msgSub = "Следует за тобой: +1 XP каждые 8 с"
+        sound.meow()
+        if (cats.count { it.tame } >= 3) grace = max(grace, 120f)
+    }
+
     private fun hotbarSize(): Int = 10
 
     private fun enterScreen(s: State) {
@@ -1481,12 +1624,24 @@ class GameView(context: Context) : View(context) {
                         fill.color = blockColor(b)
                         c.drawRect(sx, sy, sx + t, sy + t, fill)
                     }
-                    // трава на поверхности земли (Terraria)
+                    // трава на поверхности земли (Terraria) + травинки
                     if (b == DIRT && cy > 0 && map[cy - 1][cx] == FLOOR) {
                         fill.color = 0xFF3C9A38.toInt()
                         c.drawRect(sx, sy, sx + t, sy + t * 0.34f, fill)
                         fill.color = 0xFF69D052.toInt()
                         c.drawRect(sx, sy, sx + t, sy + t * 0.14f, fill)
+                        val hsh = (cx * 7 + cy * 13) % 9
+                        fill.color = 0xFF4FBF44.toInt()
+                        repeat(4 + hsh % 3) { k ->
+                            val bx = sx + t * (0.14f + 0.7f * k / 5f) + ((hsh - 4) * 0.6f * scale)
+                            val bh = t * (0.22f + (hsh % 3) * 0.07f)
+                            c.drawRect(bx, sy - bh, bx + 1.7f * scale, sy, fill)
+                        }
+                    }
+                    if (b == CHEST) {
+                        fill.shader = RadialGradient(sx + t / 2, sy + t / 2, t * 1.35f, intArrayOf(0x66FFE082.toInt(), 0x26FFD75E.toInt(), 0x00FFD75E.toInt()), null, Shader.TileMode.CLAMP)
+                        c.drawCircle(sx + t / 2, sy + t / 2, t * 1.35f, fill)
+                        fill.shader = null
                     }
                     if (blockDmg[cy][cx] > 0f) {
                         val frac = (blockDmg[cy][cx] / blockHardness(b)).coerceIn(0f, 1f)
@@ -1508,6 +1663,19 @@ class GameView(context: Context) : View(context) {
                 }
             }
         }
+        if (isTool(handItem()) && state == State.PLAY) {
+            val tcx = (pcx + lookDir).coerceIn(0, mapW - 1)
+            if (map[pcy][tcx] != FLOOR) {
+                val hx0 = camX + tcx * t
+                val hy0 = camY + pcy * t
+                fill.shader = null
+                fill.color = 0x33FFFFFF.toInt()
+                c.drawRect(hx0, hy0, hx0 + t, hy0 + t, fill)
+                stroke.color = 0xBBFFFFFF.toInt()
+                stroke.strokeWidth = 2f * scale
+                c.drawRect(hx0 + 1f, hy0 + 1f, hx0 + t - 1f, hy0 + t - 1f, stroke)
+            }
+        }
         for (cat in cats) drawCat(c, cat, camX, camY)
         drawPlayer(c, camX, camY)
         drawParticlesWorld(c, camX, camY)
@@ -1518,6 +1686,8 @@ class GameView(context: Context) : View(context) {
             fill.color = Color.argb((((depthFrac - 0.35f) / 0.65f) * 120f).toInt().coerceIn(0, 120), 0, 0, 0)
             c.drawRect(0f, 0f, W, H, fill)
         }
+        val vg = vignette
+        if (vg != null) c.drawRect(0f, 0f, W, H, vg)
     }
 
     private fun drawPlayer(c: Canvas, camX: Float, camY: Float) {
@@ -1570,8 +1740,8 @@ class GameView(context: Context) : View(context) {
         // мягкая тень под котом
         fill.color = 0x66000000.toInt()
         c.drawOval(RectF(sx - t * 0.5f, sy + t * 0.42f, sx + t * 0.5f, sy + t * 0.64f), fill)
-        // тёплая подсветка — кота видно на любом фоне
-        fill.color = 0x28FFD54A.toInt()
+        // тёплая подсветка — кота видно на любом фоне (у приручённого — зелёная)
+        fill.color = if (cat.tame) 0x4069F0AE.toInt() else 0x28FFD54A.toInt()
         c.drawCircle(sx, sy + t * 0.05f, t * 0.95f, fill)
         drawSprite(c, bmp, sx, sy - t * 0.06f + bob, t * 1.02f, cat.dir < 0)
         if (cat.hp < 3.99f) {
@@ -1630,6 +1800,12 @@ class GameView(context: Context) : View(context) {
         text.color = 0xFFFFD54A.toInt()
         text.textSize = 12f * s
         c.drawText("Цель: " + goal + "/" + goalNeed, W - 12f * s, 52f * s, text)
+        text.color = 0x99FFFFFF.toInt()
+        c.drawText(worldName, W - 12f * s, 68f * s, text)
+        if (treasureLeft > 0) {
+            text.color = 0xFFFFE082.toInt()
+            c.drawText("🎁 Клад ×" + treasureLeft, W - 12f * s, 84f * s, text)
+        }
 
         drawMinimap(c, s)
         drawTutorial(c, s)
@@ -1783,7 +1959,7 @@ class GameView(context: Context) : View(context) {
         val rect = RectF(cx - r, cy - r, cx + r, cy + r)
         c.drawRoundRect(rect, 6f * s, 6f * s, fill)
         when {
-            item in 1..13 -> {
+            item in 1..13 || item == CHEST -> {
                 val tex = tileTex[item]
                 if (tex != null) {
                     c.drawBitmap(tex, null, RectF(cx - r * 0.9f, cy - r * 0.9f, cx + r * 0.9f, cy + r * 0.9f), fill)
@@ -1929,15 +2105,30 @@ class GameView(context: Context) : View(context) {
         val surfScreenY = camY + surfaceMean * t
         fill.shader = null
         if (surfScreenY > 0f) {
-            // небо над линией поверхности
+            // небо над линией поверхности — день плавно сменяется ночью
+            val cycle = (animTime / 150f) * 2f * Math.PI.toFloat()
+            val dayMix = ((cos(cycle) + 1f) * 0.5f).toFloat().coerceIn(0f, 1f)
+            val nightMix = 1f - dayMix
+            val c1 = lerpColor(0xFF6FBEFF.toInt(), 0xFF0F1E3D.toInt(), nightMix)
+            val c2 = lerpColor(0xFFA9E0FF.toInt(), 0xFF26365E.toInt(), nightMix)
+            val c3 = lerpColor(0xFFE3F6FF.toInt(), 0xFF4A4A6E.toInt(), nightMix)
             fill.shader = LinearGradient(0f, 0f, 0f, surfScreenY,
-                intArrayOf(0xFF6FBEFF.toInt(), 0xFFA9E0FF.toInt(), 0xFFE3F6FF.toInt()), null, Shader.TileMode.CLAMP)
+                intArrayOf(c1, c2, c3), null, Shader.TileMode.CLAMP)
             c.drawRect(0f, 0f, W, surfScreenY, fill)
             fill.shader = null
+            if (nightMix > 0.45f) {
+                val sr = java.util.Random(worldSeed)
+                fill.color = Color.argb((70 + (nightMix * 160f).toInt()).coerceIn(0, 255), 235, 235, 255)
+                repeat(42) {
+                    val stx = sr.nextFloat() * W
+                    val sty = sr.nextFloat() * surfScreenY
+                    c.drawRect(stx, sty, stx + 1.6f * scale, sty + 1.6f * scale, fill)
+                }
+            }
             drawClouds(c, surfScreenY)
-            // каменные недра под поверхностью
+            // каменные недра под поверхностью (ночью чуть темнее)
             fill.shader = LinearGradient(0f, surfScreenY, 0f, H,
-                intArrayOf(0xFF4A3626.toInt(), 0xFF2B1F16.toInt()), null, Shader.TileMode.CLAMP)
+                intArrayOf(lerpColor(0xFF4A3626.toInt(), 0xFF2B241C.toInt(), nightMix * 0.6f), lerpColor(0xFF2B1F16.toInt(), 0xFF18120C.toInt(), nightMix * 0.6f)), null, Shader.TileMode.CLAMP)
             c.drawRect(0f, surfScreenY, W, H, fill)
             fill.shader = null
             drawRockSpeckles(c, surfScreenY)
@@ -2471,7 +2662,7 @@ class GameView(context: Context) : View(context) {
         val card = levelsCard()
         val s = scale
         val top = card.top + 96f * s
-        val rowH = ((card.bottom - 26f * s) - top) / 6f
+        val rowH = ((card.bottom - 26f * s) - top) / 7f
         return top to rowH
     }
 
@@ -2486,9 +2677,9 @@ class GameView(context: Context) : View(context) {
         text.color = 0xFFFFFFFF.toInt()
         c.drawText("Уровень " + level + "   Очков: " + points, card.left + 16f * s, card.top + 70f * s, text)
         drawBar(c, RectF(card.left + 16f * s, card.top + 78f * s, card.left + 200f * s, card.top + 84f * s), xp / nextNeed, 0xFFB39DDB.toInt(), 0x66000000.toInt())
-        val names = arrayOf("Здоровье +4", "Скорость +6%", "Сила добычи +10%", "Урон меча +1", "Сытость +2", "Медленный голод")
+        val names = arrayOf("Здоровье +4", "Скорость +6%", "Сила добычи +10%", "Урон меча +1", "Сытость +2", "Медленный голод", "Броня -5% урона")
         val (top, rowH) = upgradeRowsArea()
-        for (i in 0 until 6) {
+        for (i in 0 until 7) {
             val r = RectF(card.left + 12f * s, top + i * rowH, card.right - 12f * s, top + (i + 1) * rowH - 4f * s)
             fill.shader = null
             fill.color = 0x55264037.toInt()
@@ -2514,7 +2705,8 @@ class GameView(context: Context) : View(context) {
         2 -> "Скорость добычи"
         3 -> "Урон по котам"
         4 -> "Максимум сытости"
-        else -> "Голод падает медленнее"
+        5 -> "Голод падает медленнее"
+        else -> "Снижает урон от котов"
     }
 
     private var storeUpgBack: RectF? = null
@@ -2523,7 +2715,7 @@ class GameView(context: Context) : View(context) {
         val (top, rowH) = upgradeRowsArea()
         val card = levelsCard()
         val s = scale
-        for (i in 0 until 6) {
+        for (i in 0 until 7) {
             val r = RectF(card.left + 12f * s, top + i * rowH, card.right - 12f * s, top + (i + 1) * rowH - 4f * s)
             val cb = RectF(r.right - (46f * s + 8f * s), r.top + 8f * s, r.right - 8f * s, r.bottom - 8f * s)
             if (cb.contains(x, y) && points > 0 && upg[i] < 10) {
