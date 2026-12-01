@@ -15,6 +15,9 @@ import android.graphics.Shader
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.view.MotionEvent
 import android.view.View
 import java.util.Locale
@@ -26,7 +29,7 @@ import kotlin.math.sin
 
 class GameView(context: Context) : View(context) {
 
-    private enum class State { MENU, HOWTO, PLAY, PAUSE, OVER }
+    private enum class State { MENU, HOWTO, SETTINGS, PLAY, PAUSE, OVER }
     private enum class BtnStyle { PRIMARY, SECONDARY, WARN }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
@@ -51,6 +54,29 @@ class GameView(context: Context) : View(context) {
     private var flash = 0f
     private var muted = false
     private var best = 0f
+
+    // Настройки
+    private var uiScaleIdx = 1
+    private var musicOn = true
+    private var sfxOn = true
+    private var musicVol = 70
+    private var sfxVol = 80
+    private var diff = 1
+    private var density = 1
+    private var particlesOn = true
+    private var shakeOn = true
+    private var vibroOn = false
+    private var fpsOn = false
+    private var fpsTime = 0f
+    private var fpsFrames = 0
+    private var fpsValue = 0
+
+    private val uiMult: Float get() = when (uiScaleIdx) { 0 -> 0.9f; 2 -> 1.15f; else -> 1f }
+    private val diffInterval: Float get() = when (diff) { 0 -> 3.2f; 2 -> 1.9f; 3 -> 1.4f; else -> 2.4f }
+    private val diffSpeed: Float get() = when (diff) { 0 -> 0.8f; 2 -> 1.15f; 3 -> 1.35f; else -> 1f }
+    private val diffSizeMax: Float get() = when (diff) { 0 -> 0.62f; 2 -> 0.8f; 3 -> 0.9f; else -> 0.72f }
+    private val densityFactor: Float get() = when (density) { 0 -> 1.35f; 2 -> 0.75f; else -> 1f }
+    private val maxCats: Int get() = when (density) { 0 -> 5; 2 -> 14; else -> 8 }
 
     private val cats = ArrayList<Cat>()
     private val particles = ArrayList<Particle>()
@@ -77,6 +103,7 @@ class GameView(context: Context) : View(context) {
 
     private var bmpA: Bitmap? = null
     private var bmpB: Bitmap? = null
+    private val catBitmaps = ArrayList<Bitmap>()
 
     private val prefs = context.getSharedPreferences("tik", Context.MODE_PRIVATE)
     private val sound = SoundFx(context.applicationContext)
@@ -87,9 +114,15 @@ class GameView(context: Context) : View(context) {
         isFocusable = true
         bmpA = loadAsset("tilkayo_a.png")
         bmpB = loadAsset("tilkayo_b.png")
+        val sprites = arrayOf("tilkayo_a", "tilkayo_b", "cat2", "cat3", "cat4", "cat5", "cat6", "cat7")
+        for (s in sprites) {
+            loadAsset("$s.png")?.let { catBitmaps.add(it) }
+        }
         best = prefs.getFloat("best", 0f)
         muted = prefs.getBoolean("muted", false)
+        applySettings()
         sound.muted = muted
+        sound.refresh()
     }
 
     private fun loadAsset(name: String): Bitmap? = try {
@@ -147,7 +180,7 @@ class GameView(context: Context) : View(context) {
 
         if (state == State.PLAY || state == State.PAUSE || state == State.OVER) {
             c.save()
-            if (shake > 0f) {
+            if (shake > 0f && shakeOn) {
                 c.translate(rand(-shake * 8f, shake * 8f), rand(-shake * 8f, shake * 8f))
             }
             drawWorld(c)
@@ -155,11 +188,26 @@ class GameView(context: Context) : View(context) {
         }
 
         when (state) {
-            State.MENU -> drawMenu(c)
-            State.HOWTO -> drawHowTo(c)
-            State.PLAY -> drawHud(c)
-            State.PAUSE -> { drawHud(c); drawPause(c) }
-            State.OVER -> drawOver(c)
+            State.MENU -> uiZone(c) { drawMenu(it) }
+            State.HOWTO -> uiZone(c) { drawHowTo(it) }
+            State.SETTINGS -> uiZone(c) { drawSettings(it) }
+            State.PLAY -> uiZone(c) { drawHud(it) }
+            State.PAUSE -> { uiZone(c) { drawHud(it) }; uiZone(c) { drawPause(it) } }
+            State.OVER -> uiZone(c) { drawOver(it) }
+        }
+
+        if (fpsOn) {
+            fpsFrames++
+            fpsTime += dt
+            if (fpsTime >= 0.5f) {
+                fpsValue = (fpsFrames / fpsTime).toInt()
+                fpsFrames = 0
+                fpsTime = 0f
+            }
+            text.textSize = max(11f, 12f * scale)
+            text.color = 0x99FFFFFF.toInt()
+            text.textAlign = Paint.Align.RIGHT
+            c.drawText("FPS " + fpsValue, W - 8f, H - 10f, text)
         }
 
         if (flash > 0f) {
@@ -169,6 +217,17 @@ class GameView(context: Context) : View(context) {
         }
 
         postInvalidateOnAnimation()
+    }
+
+    private inline fun uiZone(c: Canvas, draw: (Canvas) -> Unit) {
+        if (uiMult == 1f) {
+            draw(c)
+            return
+        }
+        c.save()
+        c.scale(uiMult, uiMult, W / 2f, H / 2f)
+        draw(c)
+        c.restore()
     }
 
     private fun update(dt: Float) {
@@ -262,6 +321,7 @@ class GameView(context: Context) : View(context) {
     private fun fmt1(v: Float): String = String.format(Locale.US, "%.1f", v)
 
     private fun spawnCat() {
+        if (cats.size >= maxCats) return
         val edge = (Math.random() * 4).toInt().coerceIn(0, 3)
         val m = 40f * scale
         var x: Float
@@ -275,9 +335,9 @@ class GameView(context: Context) : View(context) {
         val cat = Cat()
         cat.x = x
         cat.y = y
-        cat.speed = rand(55f, 85f) * scale
-        cat.size = rand(0.5f, 0.72f)
-        cat.bmp = if (Math.random() < 0.5) bmpA else bmpB
+        cat.speed = rand(55f, 85f) * scale * diffSpeed
+        cat.size = rand(0.5f, diffSizeMax)
+        cat.bmp = catBitmaps[(Math.random() * catBitmaps.size).toInt().coerceIn(0, catBitmaps.size - 1)]
         cat.hopT = rand(0f, 0.4f)
         cat.hopDur = rand(0.35f, 0.65f)
         cats.add(cat)
@@ -285,6 +345,7 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun spawnParticles(x: Float, y: Float, danger: Boolean) {
+        if (!particlesOn) return
         val n = if (danger) 18 else 8
         repeat(n) {
             val a = rand(0f, 2f * PI_F)
@@ -361,32 +422,36 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun onTap(x: Float, y: Float) {
+        val ux = W / 2f + (x - W / 2f) / uiMult
+        val uy = H / 2f + (y - H / 2f) / uiMult
         when (state) {
             State.MENU -> {
                 val l = menuLayout()
-                if (l.play.contains(x, y)) startGame()
-                else if (l.how.contains(x, y)) state = State.HOWTO
-                else if (l.exit.contains(x, y)) exitApp()
-                else if (l.mute.contains(x, y)) toggleMute()
+                if (l.play.contains(ux, uy)) startGame()
+                else if (l.how.contains(ux, uy)) state = State.HOWTO
+                else if (l.settings.contains(ux, uy)) state = State.SETTINGS
+                else if (l.exit.contains(ux, uy)) exitApp()
+                else if (l.mute.contains(ux, uy)) toggleMute()
             }
             State.HOWTO -> {
-                if (howtoLayout().back.contains(x, y)) state = State.MENU
+                if (howtoLayout().back.contains(ux, uy)) state = State.MENU
             }
+            State.SETTINGS -> settingsTap(ux, uy)
             State.PLAY -> {
                 val hb = hudButtons()
-                if (hb.pause.contains(x, y)) { pauseGame(); return }
-                if (hb.mute.contains(x, y)) { toggleMute(); return }
+                if (hb.pause.contains(ux, uy)) { pauseGame(); return }
+                if (hb.mute.contains(ux, uy)) { toggleMute(); return }
                 tryJumpTo(x, y)
             }
             State.PAUSE -> {
                 val l = panelLayout(300f * scale)
-                if (l.b1.contains(x, y)) resumeGame()
-                else if (l.b2.contains(x, y)) goMenu()
+                if (l.b1.contains(ux, uy)) resumeGame()
+                else if (l.b2.contains(ux, uy)) goMenu()
             }
             State.OVER -> {
                 val l = panelLayout(440f * scale)
-                if (l.b1.contains(x, y)) startGame()
-                else if (l.b2.contains(x, y)) goMenu()
+                if (l.b1.contains(ux, uy)) startGame()
+                else if (l.b2.contains(ux, uy)) goMenu()
             }
         }
     }
@@ -404,10 +469,11 @@ class GameView(context: Context) : View(context) {
         val playTop = bestY + 46f * scale
         val play = RectF(cx - bw / 2, playTop, cx + bw / 2, playTop + bh)
         val how = RectF(cx - bw / 2, playTop + bh + gap, cx + bw / 2, playTop + 2 * bh + gap)
-        val exit = RectF(cx - bw / 2, playTop + 2 * (bh + gap), cx + bw / 2, playTop + 2 * (bh + gap) + bh)
+        val settings = RectF(cx - bw / 2, playTop + 2 * (bh + gap), cx + bw / 2, playTop + 2 * (bh + gap) + bh)
+        val exit = RectF(cx - bw / 2, playTop + 3 * (bh + gap), cx + bw / 2, playTop + 3 * (bh + gap) + bh)
         val sz = 44f * scale
         val mute = RectF(W - 16f * scale - sz, 16f * scale, W - 16f * scale, 16f * scale + sz)
-        return MenuLayout(play, how, exit, mute, catsCY, catH, titleCY, subY, bestY)
+        return MenuLayout(play, how, settings, exit, mute, catsCY, catH, titleCY, subY, bestY)
     }
 
     private fun panelLayout(cardH: Float): PanelLayout {
@@ -574,6 +640,7 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun drawParticles(c: Canvas) {
+        if (!particlesOn) return
         fill.shader = null
         for (p in particles) {
             val a = 1f - p.t / p.life
@@ -596,6 +663,211 @@ class GameView(context: Context) : View(context) {
         drawParticles(c)
     }
 
+    private enum class SType { TOGGLE, SLIDER, CYCLER, ACTION }
+    private class SettingRow(
+        val label: String,
+        val type: SType,
+        val pref: String = "",
+        val options: Array<String> = emptyArray()
+    )
+
+    private fun defaultBool(key: String): Boolean = when (key) {
+        "vibro", "fps" -> false
+        else -> true
+    }
+
+    private fun pBool(key: String): Boolean = prefs.getBoolean(key, defaultBool(key))
+
+    private fun defaultInt(key: String): Int = when (key) {
+        "uiScale", "diff", "density" -> 1
+        "musicVol" -> 70
+        "sfxVol" -> 80
+        else -> 0
+    }
+
+    private fun pInt(key: String, def: Int = defaultInt(key)): Int = prefs.getInt(key, def)
+
+    private fun settingRows(): List<SettingRow> = listOf(
+        SettingRow("Музыка", SType.TOGGLE, "musicOn"),
+        SettingRow("Громкость музыки", SType.SLIDER, "musicVol"),
+        SettingRow("Звуки", SType.TOGGLE, "sfxOn"),
+        SettingRow("Громкость звуков", SType.SLIDER, "sfxVol"),
+        SettingRow("Сложность", SType.CYCLER, "diff", arrayOf("Легко", "Нормально", "Сложно", "Кошмар")),
+        SettingRow("Размер интерфейса", SType.CYCLER, "uiScale", arrayOf("Мелкий", "Средний", "Крупный")),
+        SettingRow("Плотность котиков", SType.CYCLER, "density", arrayOf("Низкая", "Средняя", "Высокая")),
+        SettingRow("Частицы", SType.TOGGLE, "particles"),
+        SettingRow("Тряска экрана", SType.TOGGLE, "shake"),
+        SettingRow("Вибрация", SType.TOGGLE, "vibro"),
+        SettingRow("Счётчик FPS", SType.TOGGLE, "fps"),
+        SettingRow("Сбросить рекорд", SType.ACTION, "reset"),
+        SettingRow("Назад в меню", SType.ACTION, "back")
+    )
+
+    private fun settingValueText(r: SettingRow): String = when (r.type) {
+        SType.TOGGLE -> if (pBool(r.pref)) "Вкл" else "Выкл"
+        SType.SLIDER -> pInt(r.pref).coerceIn(0, 100).toString() + "%"
+        SType.CYCLER -> r.options[pInt(r.pref).coerceIn(0, r.options.size - 1)]
+        SType.ACTION -> ""
+    }
+
+    private fun settingsCard(): RectF {
+        val cardW = min(W * 0.92f, 440f * scale)
+        val cardH = min(H * 0.92f, 720f * scale)
+        return RectF(W / 2f - cardW / 2, H / 2f - cardH / 2, W / 2f + cardW / 2, H / 2f + cardH / 2)
+    }
+
+    private fun settingsRowsArea(): Pair<Float, Float> {
+        val card = settingsCard()
+        val top = card.top + 64f * scale
+        val rowH = (card.bottom - top - 20f * scale) / settingRows().size
+        return top to rowH
+    }
+
+    private fun drawSettings(c: Canvas) {
+        dim(c, 0.55f)
+        val card = settingsCard()
+        drawCard(c, card)
+        text.isFakeBoldText = true
+        text.color = 0xFFEAF7EF.toInt()
+        text.textAlign = Paint.Align.CENTER
+        text.textSize = 20f * scale
+        c.drawText("Настройки", W / 2f, card.top + 42f * scale, text)
+        text.isFakeBoldText = false
+
+        val rows = settingRows()
+        val (top, rowH) = settingsRowsArea()
+        for (i in rows.indices) {
+            val rect = RectF(
+                card.left + 16f * scale, top + i * rowH, card.right - 16f * scale,
+                top + (i + 1) * rowH - 3f * scale
+            )
+            drawSettingRow(c, rect, rows[i])
+        }
+    }
+
+    private fun drawSettingRow(c: Canvas, r: RectF, s: SettingRow) {
+        text.textAlign = Paint.Align.LEFT
+        text.textSize = 13f * scale
+        text.isFakeBoldText = false
+        text.color = if (s.type == SType.ACTION) 0xFFA9E3C4.toInt() else 0xFFEAF7EF.toInt()
+        stroke.color = 0x14FFFFFF.toInt()
+        stroke.strokeWidth = 1f
+        c.drawLine(r.left, r.bottom, r.right, r.bottom, stroke)
+
+        when (s.type) {
+            SType.TOGGLE -> {
+                c.drawText(s.label, r.left + 4f * scale, r.centerY() + 5f * scale, text)
+                val on = pBool(s.pref)
+                val pw = 56f * scale
+                val ph = 30f * scale
+                val pill = RectF(r.right - pw, r.centerY() - ph / 2, r.right, r.centerY() + ph / 2)
+                fill.color = if (on) 0xFF34C759.toInt() else 0xFF3A4A41.toInt()
+                c.drawRoundRect(pill, ph / 2, ph / 2, fill)
+                val knobX = if (on) pill.right - ph * 0.8f else pill.left + ph * 0.2f
+                fill.color = 0xFFFFFFFF.toInt()
+                c.drawCircle(knobX, pill.centerY(), ph * 0.3f, fill)
+            }
+            SType.SLIDER -> {
+                val v = pInt(s.pref).coerceIn(0, 100) / 100f
+                c.drawText(s.label + "  " + (v * 100).toInt() + "%", r.left + 4f * scale, r.top + 15f * scale, text)
+                val track = RectF(r.left + 4f * scale, r.top + 21f * scale, r.right - 4f * scale, r.top + 27f * scale)
+                fill.color = 0xFF26473A.toInt()
+                c.drawRoundRect(track, 3f * scale, 3f * scale, fill)
+                val fillW = track.width() * v
+                fill.color = 0xFF4FC98A.toInt()
+                c.drawRoundRect(RectF(track.left, track.top, track.left + fillW, track.bottom), 3f * scale, 3f * scale, fill)
+                fill.color = 0xFFFFFFFF.toInt()
+                c.drawCircle(track.left + fillW, track.centerY(), 7f * scale, fill)
+            }
+            SType.CYCLER -> {
+                c.drawText(s.label, r.left + 4f * scale, r.centerY() + 5f * scale, text)
+                val txt = settingValueText(s)
+                text.color = 0xFFFFD54A.toInt()
+                text.textAlign = Paint.Align.RIGHT
+                text.textSize = 13f * scale
+                c.drawText(txt, r.right - 38f * scale, r.centerY() + 5f * scale, text)
+                text.textAlign = Paint.Align.LEFT
+                text.color = 0xFFEAF7EF.toInt()
+                text.textSize = 15f * scale
+                c.drawText("◀", r.right - 30f * scale, r.centerY() + 5f * scale, text)
+                c.drawText("▶", r.right - 12f * scale, r.centerY() + 5f * scale, text)
+            }
+            SType.ACTION -> {
+                text.isFakeBoldText = true
+                text.textAlign = Paint.Align.CENTER
+                c.drawText(s.label, W / 2f, r.centerY() + 5f * scale, text)
+                text.textAlign = Paint.Align.LEFT
+                text.isFakeBoldText = false
+            }
+        }
+    }
+
+    private fun settingsTap(x: Float, y: Float) {
+        val card = settingsCard()
+        val (top, rowH) = settingsRowsArea()
+        val rows = settingRows()
+        for (i in rows.indices) {
+            val rect = RectF(
+                card.left + 16f * scale, top + i * rowH, card.right - 16f * scale,
+                top + (i + 1) * rowH - 3f * scale
+            )
+            if (rect.contains(x, y)) {
+                onSettingTap(rows[i], rect, x)
+                return
+            }
+        }
+    }
+
+    private fun onSettingTap(s: SettingRow, rect: RectF, x: Float) {
+        when (s.type) {
+            SType.TOGGLE -> prefs.edit().putBoolean(s.pref, !pBool(s.pref)).apply()
+            SType.SLIDER -> {
+                val frac = ((x - rect.left) / rect.width()).coerceIn(0f, 1f)
+                prefs.edit().putInt(s.pref, (frac * 100).toInt()).apply()
+            }
+            SType.CYCLER -> {
+                val size = s.options.size
+                val idx = pInt(s.pref).coerceIn(0, size - 1)
+                val step = if (x < rect.centerX()) -1 else 1
+                val next = ((idx + step) % size + size) % size
+                prefs.edit().putInt(s.pref, next).apply()
+            }
+            SType.ACTION -> when (s.pref) {
+                "reset" -> {
+                    best = 0f
+                    prefs.edit().remove("best").apply()
+                }
+                "back" -> state = State.MENU
+            }
+        }
+        applySettings()
+    }
+
+    private fun applySettings() {
+        uiScaleIdx = prefs.getInt("uiScale", 1).coerceIn(0, 2)
+        musicOn = prefs.getBoolean("musicOn", true)
+        sfxOn = prefs.getBoolean("sfxOn", true)
+        musicVol = prefs.getInt("musicVol", 70).coerceIn(0, 100)
+        sfxVol = prefs.getInt("sfxVol", 80).coerceIn(0, 100)
+        diff = prefs.getInt("diff", 1).coerceIn(0, 3)
+        density = prefs.getInt("density", 1).coerceIn(0, 2)
+        particlesOn = prefs.getBoolean("particles", true)
+        shakeOn = prefs.getBoolean("shake", true)
+        vibroOn = prefs.getBoolean("vibro", false)
+        fpsOn = prefs.getBoolean("fps", false)
+        sound.setMusic(musicOn, musicVol / 100f)
+        sound.setSfx(sfxOn, sfxVol / 100f)
+    }
+
+    private fun vibrate(ms: Long) {
+        try {
+            val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+            if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createOneShot(ms, 120))
+            else @Suppress("DEPRECATION") v.vibrate(ms)
+        } catch (e: Exception) {
+        }
+    }
+
     private fun drawMenu(c: Canvas) {
         val l = menuLayout()
         val slot = min(W * 0.28f, 140f * scale)
@@ -614,6 +886,7 @@ class GameView(context: Context) : View(context) {
         drawTextCenteredFit(c, "Рекорд: " + fmt1(best) + " с", W / 2f, l.bestY, 18f * scale, 0.9f)
         drawButton(c, l.play, "Играть", BtnStyle.PRIMARY)
         drawButton(c, l.how, "Как играть", BtnStyle.SECONDARY)
+        drawButton(c, l.settings, "Настройки", BtnStyle.SECONDARY)
         drawButton(c, l.exit, "Выход", BtnStyle.SECONDARY)
         drawRoundButtonBg(c, l.mute)
         drawSpeaker(c, l.mute, muted)
@@ -907,7 +1180,7 @@ class GameView(context: Context) : View(context) {
     private fun dim(c: Canvas, alpha: Float) {
         fill.shader = null
         fill.color = Color.argb((alpha * 255f).toInt().coerceIn(0, 255), 0, 0, 0)
-        c.drawRect(0f, 0f, W, H, fill)
+        c.drawRect(-W, -H, 2f * W, 2f * H, fill)
     }
 
     private fun startGame() {
@@ -917,7 +1190,7 @@ class GameView(context: Context) : View(context) {
         cats.clear()
         particles.clear()
         spawnTimer = -1.2f
-        spawnInterval = 2.4f
+        spawnInterval = diffInterval * densityFactor
         shake = 0f
         flash = 0f
         resetPlayer()
@@ -928,6 +1201,7 @@ class GameView(context: Context) : View(context) {
         if (state != State.PLAY) return
         state = State.OVER
         sound.over()
+        if (vibroOn) vibrate(90)
         shake = 1f
         flash = 1f
         spawnParticles(px, py, true)
@@ -982,6 +1256,7 @@ class GameView(context: Context) : View(context) {
             State.PAUSE -> { goMenu(); true }
             State.OVER -> { goMenu(); true }
             State.HOWTO -> { state = State.MENU; true }
+            State.SETTINGS -> { state = State.MENU; true }
             State.MENU -> false
         }
     }
@@ -989,6 +1264,7 @@ class GameView(context: Context) : View(context) {
     private class MenuLayout(
         val play: RectF,
         val how: RectF,
+        val settings: RectF,
         val exit: RectF,
         val mute: RectF,
         val catsCY: Float,
@@ -1031,43 +1307,67 @@ class GameView(context: Context) : View(context) {
         private var pool: SoundPool? = null
         private var bgm: MediaPlayer? = null
         private val ids = HashMap<String, Int>()
-        private val meowNames = arrayOf("meow1", "meow2", "meow3", "meow4", "purreow1", "purreow2")
+        private val catSounds = arrayOf(
+            "meow1", "meow2", "meow3", "meow4", "purreow1", "purreow2",
+            "purr1", "purr2", "purr3", "beg1", "beg2", "beg3", "eat1", "eat2"
+        )
         var muted = false
+        var musicOn = true
+        var sfxOn = true
+        var musicVol = 0.7f
+        var sfxVol = 0.8f
 
         init {
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_GAME)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
-            val p = SoundPool.Builder().setMaxStreams(10).setAudioAttributes(attrs).build()
+            val p = SoundPool.Builder().setMaxStreams(12).setAudioAttributes(attrs).build()
             pool = p
-            ids["jump"] = p.load(context, R.raw.jump, 1)
-            ids["land"] = p.load(context, R.raw.land, 1)
-            ids["start"] = p.load(context, R.raw.start, 1)
-            ids["over"] = p.load(context, R.raw.over, 1)
-            ids["meow1"] = p.load(context, R.raw.meow1, 1)
-            ids["meow2"] = p.load(context, R.raw.meow2, 1)
-            ids["meow3"] = p.load(context, R.raw.meow3, 1)
-            ids["meow4"] = p.load(context, R.raw.meow4, 1)
-            ids["purreow1"] = p.load(context, R.raw.purreow1, 1)
-            ids["purreow2"] = p.load(context, R.raw.purreow2, 1)
+            val rawNames = listOf("jump", "land", "start", "over") +
+                catSounds.toList() + listOf("hiss1", "hiss2", "hiss3", "hurt1", "hurt2", "hurt3")
+            for (n in rawNames) {
+                val rid = context.resources.getIdentifier(n, "raw", context.packageName)
+                if (rid != 0) ids[n] = p.load(context, rid, 1)
+            }
             try {
                 bgm = MediaPlayer.create(context, R.raw.bgm)
                 bgm?.isLooping = true
-                bgm?.setVolume(0.42f, 0.42f)
+                bgm?.setVolume(0f, 0f)
             } catch (e: Exception) {
                 bgm = null
             }
         }
 
-        fun startMusic() {
-            if (muted) return
+        fun refresh() {
+            val mVol = if (muted || !musicOn) 0f else (musicVol * 0.7f).coerceIn(0f, 1f)
+            try {
+                bgm?.setVolume(mVol, mVol)
+            } catch (e: Exception) {
+            }
             try {
                 val b = bgm
-                if (b != null && !b.isPlaying) b.start()
+                val should = !muted && musicOn
+                if (b != null) {
+                    if (should && !b.isPlaying) b.start()
+                    else if (!should && b.isPlaying) b.pause()
+                }
             } catch (e: Exception) {
             }
         }
+
+        fun setMusic(on: Boolean, vol: Float) {
+            musicOn = on
+            musicVol = vol.coerceIn(0f, 1f)
+            refresh()
+        }
+
+        fun setSfx(on: Boolean, vol: Float) {
+            sfxOn = on
+            sfxVol = vol.coerceIn(0f, 1f)
+        }
+
+        fun startMusic() = refresh()
 
         fun pauseMusic() {
             try {
@@ -1078,16 +1378,12 @@ class GameView(context: Context) : View(context) {
         }
 
         fun resumeMusic() {
-            if (!muted) startMusic()
+            if (!muted) refresh()
         }
 
         fun applyMute(m: Boolean) {
             muted = m
-            try {
-                bgm?.setVolume(if (m) 0f else 0.42f, if (m) 0f else 0.42f)
-            } catch (e: Exception) {
-            }
-            if (m) pauseMusic() else startMusic()
+            refresh()
         }
 
         fun start() = play("start", 1f, 0.9f)
@@ -1095,16 +1391,17 @@ class GameView(context: Context) : View(context) {
         fun land() = play("land", 1f, 0.7f)
         fun over() = play("over", 1f, 0.9f)
         fun meow() = play(
-            meowNames[(Math.random() * meowNames.size).toInt().coerceIn(0, meowNames.size - 1)],
-            0.9f + Math.random().toFloat() * 0.25f,
-            0.75f
+            catSounds[(Math.random() * catSounds.size).toInt().coerceIn(0, catSounds.size - 1)],
+            0.9f + Math.random().toFloat() * 0.3f,
+            0.8f
         )
 
         private fun play(name: String, rate: Float, vol: Float) {
-            if (muted) return
+            if (muted || !sfxOn) return
             val id = ids[name] ?: return
             try {
-                pool?.play(id, vol, vol, 1, 0, rate)
+                val v = (vol * sfxVol).coerceIn(0f, 1f)
+                pool?.play(id, v, v, 1, 0, rate)
             } catch (e: Exception) {
             }
         }
