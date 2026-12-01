@@ -1031,7 +1031,7 @@ class GameView(context: Context) : View(context) {
         private var pool: SoundPool? = null
         private var bgm: MediaPlayer? = null
         private val ids = HashMap<String, Int>()
-        private val meowNames = arrayOf("cat1", "cat2", "meow")
+        private val meowNames = arrayOf("meow1", "meow2", "meow3", "meow4", "purreow1", "purreow2")
         var muted = false
 
         init {
@@ -1045,9 +1045,12 @@ class GameView(context: Context) : View(context) {
             ids["land"] = p.load(context, R.raw.land, 1)
             ids["start"] = p.load(context, R.raw.start, 1)
             ids["over"] = p.load(context, R.raw.over, 1)
-            ids["meow"] = p.load(context, R.raw.meow, 1)
-            ids["cat1"] = p.load(context, R.raw.cat1, 1)
-            ids["cat2"] = p.load(context, R.raw.cat2, 1)
+            ids["meow1"] = p.load(context, R.raw.meow1, 1)
+            ids["meow2"] = p.load(context, R.raw.meow2, 1)
+            ids["meow3"] = p.load(context, R.raw.meow3, 1)
+            ids["meow4"] = p.load(context, R.raw.meow4, 1)
+            ids["purreow1"] = p.load(context, R.raw.purreow1, 1)
+            ids["purreow2"] = p.load(context, R.raw.purreow2, 1)
             try {
                 bgm = MediaPlayer.create(context, R.raw.bgm)
                 bgm?.isLooping = true

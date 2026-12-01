@@ -66,11 +66,10 @@ art/                  — исходные фото и иконка
   [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), источник:
   [Wikimedia Commons](https://commons.wikimedia.org/wiki/Category:Leopardus_tilcayo)
   (`Leopardus tilcayo (5x3 cropped).jpg`, `Leopardus tilcayo.jpg`). Спрайты — производные (фон удалён).
-- **Мяу кота (CC0)** — «Meow of a Siamese cat — freemaster2.wav»,
-  [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Meow_of_a_Siamese_cat_-_freemaster2.wav), CC0.
+- **Мяу кота** — оригинальные игровые звуки кота из **Minecraft** (`meow1–4.ogg`, `purreow1–2.ogg`, `purr.ogg`),
+  взяты с [Minecraft Wiki](https://minecraft.wiki/w/Cat) по прямому запросу владельца проекта.
+  Ассеты принадлежат Mojang/Microsoft и распространяются в этом релизе **на ответственность владельца проекта**.
 - **Фоновая музыка и SFX** — синтезированы специально для этого проекта (оригинальные, без внешних сэмплов).
-- **Короткие «мяу» в стиле Minecraft-кота** (`cat1.wav`, `cat2.wav`) — оригинальный синтез.
-  Официальные звуки кота из Minecraft принадлежат Mojang и в проект **не включены** по лицензионным причинам.
 
 ## Лицензия кода
 
