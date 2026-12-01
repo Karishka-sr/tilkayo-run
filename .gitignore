@@ -16,3 +16,6 @@ keystore.properties
 
 # OS
 .DS_Store
+
+# Agent workspace memory (local only)
+.openhands/
