@@ -21,6 +21,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import java.util.Locale
@@ -37,7 +38,7 @@ class GameView(context: Context) : View(context) {
     private enum class BtnStyle { PRIMARY, SECONDARY, WARN }
     private enum class SType { TOGGLE, SLIDER, CYCLER, ACTION }
 
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = false }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { isSubpixelText = true }
     private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isSubpixelText = true }
@@ -45,6 +46,15 @@ class GameView(context: Context) : View(context) {
     private var W = 1f
     private var H = 1f
     private var scale = 1f
+    private var insetTop = 0f
+    private var insetBottom = 0f
+    private var insetLeft = 0f
+    private var insetRight = 0f
+
+    private fun safeLeft(): Float = insetLeft + 10f * scale
+    private fun safeRight(): Float = W - insetRight - 10f * scale
+    private fun safeTop(): Float = insetTop + 10f * scale
+    private fun safeBottom(): Float = H - insetBottom - 10f * scale
     private var state = State.MENU
     private var prevState = State.MENU
 
@@ -72,7 +82,7 @@ class GameView(context: Context) : View(context) {
     private var fpsFrames = 0
     private var fpsValue = 0
 
-    private val uiMult: Float get() = when (uiScaleIdx) { 0 -> 0.88f; 2 -> 1.14f; else -> 1f }
+    private val uiMult: Float get() = when (uiScaleIdx) { 0 -> 0.86f; 2 -> 1.08f; else -> 1f }
 
     // ---- мир и прогресс ----
     private var levelKind = 0 // 0 = мир, 1 = шахта
@@ -147,6 +157,8 @@ class GameView(context: Context) : View(context) {
     private var vy = 0f
     private var onGround = false
     private var runKills = 0
+    private var totalMined = 0
+    private var totalPlaced = 0
     private var runStXp = 0f
     private var tutorialT = 0f
     private var miniBmp: Bitmap? = null
@@ -228,6 +240,13 @@ class GameView(context: Context) : View(context) {
             android.util.Log.e("Tilkayo", "FATAL", e)
         }
         isFocusable = true
+        setOnApplyWindowInsetsListener { _, insets ->
+            insetTop = insets.systemWindowInsetTop.toFloat()
+            insetBottom = insets.systemWindowInsetBottom.toFloat()
+            insetLeft = insets.systemWindowInsetLeft.toFloat()
+            insetRight = insets.systemWindowInsetRight.toFloat()
+            insets
+        }
         bmpA = loadAsset("tilkayo_a.png")
         bmpB = loadAsset("tilkayo_b.png")
         for (s in arrayOf("tilkayo_a", "tilkayo_b", "cat2", "cat3", "cat4", "cat5", "cat6", "cat7")) {
@@ -257,6 +276,8 @@ class GameView(context: Context) : View(context) {
         reduceMotion = prefs.getBoolean("noMotion", false)
         colorblind = prefs.getBoolean("colorblind", false)
         achCount = prefs.getInt("achCount", 0)
+        totalMined = prefs.getInt("totalMined", 0)
+        totalPlaced = prefs.getInt("totalPlaced", 0)
         userSeed = prefs.getLong("userSeed", 0L)
         upg[0] = prefs.getInt("upg0", 0).coerceIn(0, 10)
         upg[1] = prefs.getInt("upg1", 0).coerceIn(0, 10)
@@ -631,14 +652,14 @@ class GameView(context: Context) : View(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         W = w.toFloat()
         H = h.toFloat()
-        scale = (min(W, H) / 680f).coerceIn(0.68f, 1.8f)
+        scale = (min(W / 720f, H / 860f)).coerceIn(0.62f, 1.75f)
         fx0 = max(24f * scale, W * 0.04f)
         fx1 = W - fx0
         fy0 = max(24f * scale, H * 0.05f)
         fy1 = H - fy0
         for (b in 0..16) tileTex[b] = genTileTex(b)
         vignette = Paint().apply {
-            shader = RadialGradient(W / 2f, H / 2f, max(W, H) * 0.7f, intArrayOf(0x00000000.toInt(), 0x40000000.toInt()), floatArrayOf(0.58f, 1f), Shader.TileMode.CLAMP)
+            shader = RadialGradient(W / 2f, H / 2f, hypot(W, H) / 2f + 20f, intArrayOf(0x00000000.toInt(), 0x30000000.toInt()), floatArrayOf(0.62f, 1f), Shader.TileMode.CLAMP)
         }
     }
 
@@ -735,6 +756,8 @@ class GameView(context: Context) : View(context) {
         if (mineTick > 0f) mineTick = max(0f, mineTick - dt)
         deepest = max(deepest, (py / tilePx).toInt())
         if (deepest >= 40) unlockAchievement("depth", "Глубокий копатель", "Опустился на 40 блоков")
+        if (totalMined >= 200) unlockAchievement("miner200", "Упорный шахтёр", "Добыто 200 блоков за всё время")
+        if (totalPlaced >= 10) unlockAchievement("builder", "Домостроитель", "Поставлено 10 блоков")
         if (state == State.PLAY && alive) {
             t += dt
             gameStartT += dt
@@ -857,8 +880,9 @@ class GameView(context: Context) : View(context) {
 
     private fun dailyPanel(): RectF {
         val s = scale
-        val bw = min(W * 0.82f, 360f * s)
-        return RectF(W / 2f - bw / 2, H - 116f * s, W / 2f + bw / 2, H - 52f * s)
+        val bw = min(W * 0.9f, 380f * s)
+        val bottom = safeBottom()
+        return RectF(W / 2f - bw / 2, bottom - 64f * s, W / 2f + bw / 2, bottom)
     }
 
     private fun dailyClaim() {
@@ -1403,6 +1427,8 @@ class GameView(context: Context) : View(context) {
             } else {
                 addItem(b, 1)
                 if (isOre(b)) { oreMined++; giveXp(4f) } else giveXp(1f)
+                totalMined++
+                prefs.edit().putInt("totalMined", totalMined).apply()
                 goal++
             }
         } else {
@@ -1422,12 +1448,16 @@ class GameView(context: Context) : View(context) {
                 blockDmg[cy][cx] = 0f
                 miniPaintCell(cx, cy)
                 removeItem(item, 1)
+                totalPlaced++
+                prefs.edit().putInt("totalPlaced", totalPlaced).apply()
                 sound.place()
             }
         } else if (item == IT_TORCH) {
             if (!solidAt(cx, cy)) {
                 torchGrid[cy][cx] = true
                 removeItem(item, 1)
+                totalPlaced++
+                prefs.edit().putInt("totalPlaced", totalPlaced).apply()
                 sound.place()
             }
         }
@@ -1803,9 +1833,10 @@ class GameView(context: Context) : View(context) {
 
     // ==================== UI HELPERS ====================
     private inline fun uiZone(c: Canvas, draw: (Canvas) -> Unit) {
-        if (uiMult == 1f) { draw(c); return }
+        val m = uiMult
+        if (m == 1f) { draw(c); return }
         c.save()
-        c.scale(uiMult, uiMult, W / 2f, H / 2f)
+        c.scale(m, m, W / 2f, H / 2f)
         draw(c)
         c.restore()
     }
@@ -1906,6 +1937,26 @@ class GameView(context: Context) : View(context) {
     }
 
     // ==================== ВВОД ====================
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (state == State.PLAY) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_A -> { joyOn = true; joyDx = -68f * scale; joyDy = 0f; return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_D -> { joyOn = true; joyDx = 68f * scale; joyDy = 0f; return true }
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_SPACE -> { jumpQueued = true; return true }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_D -> {
+                joyOn = false; joyDx = 0f; joyDy = 0f
+            }
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -2022,39 +2073,47 @@ class GameView(context: Context) : View(context) {
 
     private fun hudLayout(): HudLayout {
         val s = scale
+        val bot = safeBottom()
         val bw = min(W * 0.23f, 108f * s)
         val bh = 44f * s
-        val btnY = H - 86f * s
+        val btnY = bot - 84f * s
         val invBtn = RectF(W / 2f - bw * 1.5f, btnY, W / 2f - bw * 0.5f, btnY + bh)
         val craftBtn = RectF(W / 2f - bw * 0.5f, btnY, W / 2f + bw * 0.5f, btnY + bh)
         val prokBtn = RectF(W / 2f + bw * 0.5f, btnY, W / 2f + bw * 1.5f, btnY + bh)
         val pz = 40f * s
-        val pause = RectF(W - 12f * s - pz, 12f * s, W - 12f * s, 12f * s + pz)
-        val joy = RectF(0f, H * 0.45f, W * 0.38f, H)
+        val pause = RectF(safeRight() - pz, safeTop(), safeRight(), safeTop() + pz)
+        val joy = RectF(0f, H * 0.40f, W * 0.44f, H)
         val hot = Array(hotbarSize()) { i ->
             val hs = min(48f * s, (W * 0.52f) / hotbarSize())
             val gap = 6f * s
             RectF(W - (hotbarSize() - i) * (hs + gap), btnY - 10f * s - hs, W - (hotbarSize() - i - 1) * (hs + gap) - gap, btnY - 10f * s)
         }
-        // отдельная кнопка прыжка (правее над хотбаром)
-        val jump = RectF(W - 138f * s, btnY - 12f * s - 132f * s, W - 38f * s, btnY - 12f * s - 44f * s)
+        // кнопка прыжка (правее над хотбаром), не выше 30% экрана
+        val jumpTop = (btnY - 12f * s - 116f * s).coerceAtLeast(H * 0.30f)
+        val jump = RectF(safeRight() - 100f * s, jumpTop, safeRight() - 4f * s, jumpTop + 112f * s)
         return HudLayout(pause, joy, invBtn, craftBtn, prokBtn, hot, jump)
     }
 
     private data class MenuUi(val play: RectF, val worlds: RectF, val settings: RectF, val exit: RectF, val mute: RectF, val titleY: Float, val subY: Float, val infoY: Float)
     private fun menuUi(): MenuUi {
         val s = scale
-        val bw = min(W * 0.8f, 340f * s)
-        val bh = 58f * s
+        val bw = min(W * 0.82f, 330f * s)
+        val bh0 = 58f * s
         val gap = 12f * s
-        val startY = H * 0.24f
+        val areaTop = H * 0.20f
+        val areaBot = safeBottom() - 108f * s
+        val avail = (areaBot - areaTop).coerceAtLeast(4 * 44f * s + 3 * gap)
+        val bh = min(bh0, (avail - 3 * gap) / 4f)
+        val startY = areaTop + (avail - (4 * bh + 3 * gap)) / 2f
         val play = RectF(W / 2f - bw / 2, startY, W / 2f + bw / 2, startY + bh)
-        val worlds = RectF(W / 2f - bw / 2, startY + bh + gap, W / 2f + bw / 2, startY + 2 * bh + gap)
-        val settings = RectF(W / 2f - bw / 2, startY + 2 * (bh + gap), W / 2f + bw / 2, startY + 3 * (bh + gap))
-        val exit = RectF(W / 2f - bw / 2, startY + 3 * (bh + gap), W / 2f + bw / 2, startY + 4 * (bh + gap))
+        val worlds = RectF(play.left, play.bottom + gap, play.right, play.bottom + gap + bh)
+        val settings = RectF(play.left, worlds.bottom + gap, play.right, worlds.bottom + gap + bh)
+        val exit = RectF(play.left, settings.bottom + gap, play.right, settings.bottom + gap + bh)
         val sz = 40f * s
-        val mute = RectF(W - 14f * s - sz, 14f * s, W - 14f * s, 14f * s + sz)
-        return MenuUi(play, worlds, settings, exit, mute, startY - 70f * s, startY - 34f * s, H - 28f * s)
+        val mute = RectF(safeRight() - sz, safeTop(), safeRight(), safeTop() + sz)
+        val titleY = (safeTop() + H * 0.10f).coerceAtLeast(36f * s)
+        val infoY = dailyPanel().top - 40f * s
+        return MenuUi(play, worlds, settings, exit, mute, titleY, titleY + 34f * s, infoY)
     }
 
     private fun settingsCard(): RectF {
@@ -2107,14 +2166,18 @@ class GameView(context: Context) : View(context) {
                         }
                     }
                     if (b == WOOD && cy > 0 && map[cy - 1][cx] == FLOOR) {
-                        // крона дерева
+                        // пиксельная крона дерева (слои-прямоугольники, как в старых играх)
                         val sway = sin(animTime * 1.5f + cx) * 2f * scale
+                        val lx = sx + sway
+                        val lw = t * 0.32f
+                        val odd = ((cx * 7 + cy * 3) % 2) == 1
                         fill.color = 0xFF2E7D32.toInt()
-                        c.drawOval(RectF(sx - t * 0.8f + sway, sy - t * 1.6f, sx + t * 1.8f + sway, sy + t * 0.05f), fill)
+                        c.drawRect(lx - lw * 1.7f, sy - t * 1.62f, lx + lw * 1.7f, sy - t * 1.22f, fill)
+                        c.drawRect(lx - lw * (if (odd) 2.0f else 1.45f), sy - t * 1.22f, lx + lw * 1.8f, sy - t * 0.86f, fill)
                         fill.color = 0xFF43A047.toInt()
-                        c.drawOval(RectF(sx - t * 0.55f + sway, sy - t * 1.42f, sx + t * 1.55f + sway, sy + t * 0.02f), fill)
+                        c.drawRect(lx - lw * 1.3f, sy - t * 1.42f, lx + lw * 1.3f, sy - t * 0.98f, fill)
                         fill.color = 0xFF66BB6A.toInt()
-                        c.drawOval(RectF(sx - t * 0.25f + sway, sy - t * 1.28f, sx + t * 1.25f + sway, sy + t * 0.0f), fill)
+                        c.drawRect(lx - lw * 0.85f, sy - t * 1.2f, lx + lw * 0.85f, sy - t * 0.7f, fill)
                     }
                     if (b == CHEST) {
                         fill.shader = RadialGradient(sx + t / 2, sy + t / 2, t * 1.35f, intArrayOf(0x66FFE082.toInt(), 0x26FFD75E.toInt(), 0x00FFD75E.toInt()), null, Shader.TileMode.CLAMP)
@@ -2363,28 +2426,31 @@ class GameView(context: Context) : View(context) {
         text.color = 0xFFFFFFFF.toInt()
         text.isFakeBoldText = true
         text.textSize = 14f * s
-        c.drawText("Ур. " + level + "  ●" + points, 12f * s, 26f * s, text)
+        val hx = safeLeft()
+        val hy = safeTop()
+        val hxr = safeRight()
+        c.drawText("Ур. " + level + "  ●" + points, hx, hy + 16f * s, text)
         text.isFakeBoldText = false
-        drawBar(c, RectF(12f * s, 32f * s, 12f * s + 150f * s, 38f * s), xp / nextNeed, 0xFFB39DDB.toInt(), 0x66000000.toInt())
+        drawBar(c, RectF(hx, hy + 22f * s, hx + 150f * s, hy + 28f * s), xp / nextNeed, 0xFFB39DDB.toInt(), 0x66000000.toInt())
 
-        drawIcons(c, 12f * s, 48f * s, "♥", "♥♥♥♥♥", hp / maxHp(), if (colorblind) 0xFFFF8A00.toInt() else 0xFFFF5470.toInt())
-        drawIcons(c, 12f * s, 68f * s, "🍗", "████████", hunger / maxHunger(), 0xFFFFA726.toInt())
+        drawIcons(c, hx, hy + 38f * s, "♥", "♥♥♥♥♥", hp / maxHp(), if (colorblind) 0xFFFF8A00.toInt() else 0xFFFF5470.toInt())
+        drawIcons(c, hx, hy + 58f * s, "🍗", "████████", hunger / maxHunger(), 0xFFFFA726.toInt())
 
         text.textAlign = Paint.Align.RIGHT
         text.color = 0xFFFFFFFF.toInt()
         text.textSize = 14f * s
-        c.drawText((if (levelKind == 0) "Мир " else "Шахта ") + levelIdx, W - 12f * s, 26f * s, text)
+        c.drawText((if (levelKind == 0) "Мир " else "Шахта ") + levelIdx, hxr, hy + 16f * s, text)
         val gf = (goal.toFloat() / goalNeed).coerceIn(0f, 1f)
-        drawBar(c, RectF(W - 162f * s, 32f * s, W - 12f * s, 38f * s), gf, 0xFFFFD54A.toInt(), 0x66000000.toInt())
+        drawBar(c, RectF(hxr - 150f * s, hy + 22f * s, hxr, hy + 28f * s), gf, 0xFFFFD54A.toInt(), 0x66000000.toInt())
         text.textAlign = Paint.Align.RIGHT
         text.color = 0xFFFFD54A.toInt()
         text.textSize = 12f * s
-        c.drawText("Цель: " + goal + "/" + goalNeed, W - 12f * s, 52f * s, text)
+        c.drawText("Цель: " + goal + "/" + goalNeed, hxr, hy + 42f * s, text)
         text.color = 0x99FFFFFF.toInt()
-        c.drawText(worldName, W - 12f * s, 68f * s, text)
+        c.drawText(worldName, hxr, hy + 58f * s, text)
         if (treasureLeft > 0) {
             text.color = 0xFFFFE082.toInt()
-            c.drawText("🎁 Клад ×" + treasureLeft, W - 12f * s, 84f * s, text)
+            c.drawText("🎁 Клад ×" + treasureLeft, hxr, hy + 74f * s, text)
         }
 
         drawMinimap(c, s)
@@ -2459,23 +2525,28 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun drawJoystick(c: Canvas, l: HudLayout) {
-        val r = 40f * scale
-        val bx = l.joy.left + 70f * scale
-        val by = l.joy.bottom - 70f * scale
+        val r = 42f * scale
+        val bx = l.joy.left + 74f * scale
+        val by = l.joy.bottom - 74f * scale
         fill.shader = null
-        fill.color = 0x33264037.toInt()
+        fill.color = 0x99264037.toInt()
         c.drawCircle(bx, by, r, fill)
-        if (joyOn) {
-            fill.color = 0x6688FFC2.toInt()
-            c.drawCircle(bx + joyDx, by + joyDy, r * 0.55f, fill)
-        } else {
-            fill.color = 0x2288FFC2.toInt()
-            c.drawCircle(bx, by, r * 0.55f, fill)
-        }
+        stroke.color = 0xCCBFEFFF.toInt()
+        stroke.strokeWidth = 2.5f * scale
+        c.drawCircle(bx, by, r, stroke)
+        val kx = bx + joyDx.coerceIn(-r * 0.4f, r * 0.4f)
+        val ky = by + joyDy.coerceIn(-r * 0.4f, r * 0.4f)
+        fill.color = if (joyOn) 0xCC88FFC2.toInt() else 0x6688FFC2.toInt()
+        c.drawCircle(kx, ky, r * 0.55f, fill)
+        stroke.color = 0xFFFFFFFF.toInt()
+        stroke.strokeWidth = 1.6f * scale
+        c.drawCircle(kx, ky, r * 0.55f, stroke)
         text.textAlign = Paint.Align.CENTER
         text.textSize = 11f * scale
-        text.color = 0x90FFFFFF.toInt()
-        c.drawText("движение", bx, by + r + 24f * scale, text)
+        text.color = 0xB8FFFFFF.toInt()
+        text.isFakeBoldText = true
+        c.drawText("ДВИЖЕНИЕ", bx, by + r + 22f * scale, text)
+        text.isFakeBoldText = false
     }
 
     private fun drawJumpButton(c: Canvas, l: HudLayout) {
@@ -2704,17 +2775,19 @@ class GameView(context: Context) : View(context) {
         val surfScreenY = camY + surfaceMean * t
         fill.shader = null
         if (surfScreenY > 0f) {
-            // небо над линией поверхности — день плавно сменяется ночью
+            // небо — пиксельные полосы, день плавно сменяется ночью
             val cycle = (animTime / 150f) * 2f * Math.PI.toFloat()
             val dayMix = ((cos(cycle) + 1f) * 0.5f).toFloat().coerceIn(0f, 1f)
             val nightMix = 1f - dayMix
             val c1 = lerpColor(0xFF6FBEFF.toInt(), 0xFF0F1E3D.toInt(), nightMix)
             val c2 = lerpColor(0xFFA9E0FF.toInt(), 0xFF26365E.toInt(), nightMix)
             val c3 = lerpColor(0xFFE3F6FF.toInt(), 0xFF4A4A6E.toInt(), nightMix)
-            fill.shader = LinearGradient(0f, 0f, 0f, surfScreenY,
-                intArrayOf(c1, c2, c3), null, Shader.TileMode.CLAMP)
-            c.drawRect(0f, 0f, W, surfScreenY, fill)
-            fill.shader = null
+            val bands = 6
+            for (i in 0 until bands) {
+                val f = i.toFloat() / (bands - 1)
+                fill.color = if (f < 0.4f) lerpColor(c1, c2, f / 0.4f) else lerpColor(c2, c3, (f - 0.4f) / 0.6f)
+                c.drawRect(0f, surfScreenY * i / bands, W, surfScreenY * (i + 1) / bands + 1f, fill)
+            }
             if (nightMix > 0.45f) {
                 val sr = java.util.Random(worldSeed)
                 fill.color = Color.argb((70 + (nightMix * 160f).toInt()).coerceIn(0, 255), 235, 235, 255)
@@ -2726,16 +2799,26 @@ class GameView(context: Context) : View(context) {
             }
             drawMountains(c, surfScreenY, nightMix)
             drawClouds(c, surfScreenY)
-            // каменные недра под поверхностью (ночью чуть темнее)
-            fill.shader = LinearGradient(0f, surfScreenY, 0f, H,
-                intArrayOf(lerpColor(0xFF4A3626.toInt(), 0xFF2B241C.toInt(), nightMix * 0.6f), lerpColor(0xFF2B1F16.toInt(), 0xFF18120C.toInt(), nightMix * 0.6f)), null, Shader.TileMode.CLAMP)
-            c.drawRect(0f, surfScreenY, W, H, fill)
+            // каменные недра — пиксельные полосы
+            val topRock = lerpColor(0xFF4A3626.toInt(), 0xFF2B241C.toInt(), nightMix * 0.6f)
+            val botRock = lerpColor(0xFF2B1F16.toInt(), 0xFF18120C.toInt(), nightMix * 0.6f)
+            val nB = 8
+            for (i in 0 until nB) {
+                fill.color = lerpColor(topRock, botRock, i.toFloat() / (nB - 1))
+                val y0 = surfScreenY + (H - surfScreenY) * i / nB
+                val y1 = surfScreenY + (H - surfScreenY) * (i + 1) / nB
+                c.drawRect(0f, y0, W, y1 + 1f, fill)
+            }
             fill.shader = null
             drawRockSpeckles(c, surfScreenY)
         } else {
-            fill.shader = LinearGradient(0f, 0f, 0f, H,
-                intArrayOf(0xFF33241A.toInt(), 0xFF1A0F0A.toInt()), null, Shader.TileMode.CLAMP)
-            c.drawRect(0f, 0f, W, H, fill)
+            val nB = 8
+            for (i in 0 until nB) {
+                fill.color = lerpColor(0xFF33241A.toInt(), 0xFF1A0F0A.toInt(), i.toFloat() / (nB - 1))
+                val y0 = H * i / nB
+                val y1 = H * (i + 1) / nB
+                c.drawRect(0f, y0, W, y1 + 1f, fill)
+            }
             fill.shader = null
             drawRockSpeckles(c, 0f)
         }
