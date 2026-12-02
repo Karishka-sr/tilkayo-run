@@ -24,6 +24,7 @@ import android.os.Vibrator
 import android.view.MotionEvent
 import android.view.View
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -126,6 +127,7 @@ class GameView(context: Context) : View(context) {
     // ---- коты ----
     private class Cat(var x: Float, var y: Float, var hp: Float, var calm: Float, var atCd: Float, var dir: Int, var vy: Float) {
         var tame = false
+        var boss = false
         var petRe = 0f
     }
     private val cats = ArrayList<Cat>()
@@ -148,10 +150,41 @@ class GameView(context: Context) : View(context) {
     private var miniBmp: Bitmap? = null
     private var vignette: Paint? = null
     private var lastSaveT = 0f
+    private var ambientT = 4f
+    private val potionT = FloatArray(3) // 0 скорость, 1 сопротивление, 2 невидимость
+    private var walkPhase = 0f
+    private var weather = 0
+    private var biome = 0
+    private var userSeed = 0L
+    private var holdActive = false
+    private var holdSx = 0f
+    private var holdSy = 0f
+    private var holdT = 0f
+    private var lightTheme = false
+    private var reduceMotion = false
+    private var colorblind = false
+    private var achCount = 0
+    private var achOpen = false
+    private var eventT = 24f
+    private var leafTimer = 0f
+    private var worldTheme = 0
+    private var deepest = 0
     private var worldName = ""
 
     private val particles = ArrayList<Particle>()
     private class Particle(var x: Float, var y: Float, var vx: Float, var vy: Float, var life: Float, var t: Float, var color: Int, var size: Float)
+
+    private val achDefs = listOf(
+        "miner" to "⛏ Копатель — добыть первый блок",
+        "diamond" to "💎 Алмазная жила — найти алмаз",
+        "tame" to "😻 Друг котиков — приручить кота",
+        "boss" to "👑 Победитель короля — одолеть босса",
+        "lvl5" to "✨ Опытный игрок — 5 уровень",
+        "win" to "🏆 Победитель — пройти мир"
+    )
+    private var settingsToast = ""
+    private var settingsToastT = 0f
+    private var achBackRect: RectF? = null
 
     private var fx0 = 0f
     private var fy0 = 0f
@@ -202,6 +235,11 @@ class GameView(context: Context) : View(context) {
         fpsOn = prefs.getBoolean("fps", false)
         orient = prefs.getInt("orient", 0).coerceIn(0, 2)
         muted = prefs.getBoolean("muted", false)
+        lightTheme = prefs.getBoolean("lightTheme", false)
+        reduceMotion = prefs.getBoolean("noMotion", false)
+        colorblind = prefs.getBoolean("colorblind", false)
+        achCount = prefs.getInt("achCount", 0)
+        userSeed = prefs.getLong("userSeed", 0L)
         upg[0] = prefs.getInt("upg0", 0).coerceIn(0, 10)
         upg[1] = prefs.getInt("upg1", 0).coerceIn(0, 10)
         upg[2] = prefs.getInt("upg2", 0).coerceIn(0, 10)
@@ -213,6 +251,18 @@ class GameView(context: Context) : View(context) {
         xp = prefs.getFloat("xp", 0f)
         points = prefs.getInt("points", 0).coerceAtLeast(0)
         nextNeed = 30f + (level - 1) * 20f
+        val today = System.currentTimeMillis() / 86_400_000L
+        val lastDay = prefs.getLong("lastDay", -1L)
+        if (lastDay != today) {
+            prefs.edit().putLong("lastDay", today).apply()
+            if (lastDay > 0L) {
+                points += 2
+                giveXp(20f)
+                msgShow = 3.5f
+                msgTitle = "🎁 Ежедневный вход: +2 очка, +20 XP"
+                msgSub = "Заходи каждый день ради бонусов"
+            }
+        }
     }
 
     private fun applyOrient() {
@@ -253,6 +303,7 @@ class GameView(context: Context) : View(context) {
         const val IT_SWD_WOOD = 131
         const val IT_BARR = 140
         const val IT_TORCH = 141
+        const val POTION_BASE = 150
         const val FOOD_BASE = 200
     }
 
@@ -348,6 +399,8 @@ class GameView(context: Context) : View(context) {
         if (item in FOOD_BASE..(FOOD_BASE + 59)) foods()[item - FOOD_BASE] else null
 
     private fun isFood(i: Int): Boolean = i in FOOD_BASE..(FOOD_BASE + 59)
+    private fun isPotion(i: Int): Boolean = i in POTION_BASE..POTION_BASE + 3
+    private fun isConsumable(i: Int): Boolean = isFood(i) || isPotion(i)
 
     // ==================== РЕЦЕПТЫ ====================
     private class Recipe(val name: String, val result: Int, val count: Int, val cost: List<Pair<Int, Int>>)
@@ -371,7 +424,11 @@ class GameView(context: Context) : View(context) {
         Recipe("Хлеб", FOOD_BASE + 5, 1, listOf(FOOD_BASE + 22 to 2)),
         Recipe("Печёный картофель", FOOD_BASE + 8, 1, listOf(FOOD_BASE + 4 to 1)),
         Recipe("Золотое яблоко", FOOD_BASE + 1, 1, listOf(FOOD_BASE to 1, GOLD to 4)),
-        Recipe("Омлет", FOOD_BASE + 38, 1, listOf(FOOD_BASE + 36 to 2))
+        Recipe("Омлет", FOOD_BASE + 38, 1, listOf(FOOD_BASE + 36 to 2)),
+        Recipe("Зелье лечения", POTION_BASE, 1, listOf(FOOD_BASE + 2 to 1, REDSTONE to 3)),
+        Recipe("Зелье скорости", POTION_BASE + 1, 1, listOf(FOOD_BASE + 12 to 1, LAPIS to 2)),
+        Recipe("Зелье защиты", POTION_BASE + 2, 1, listOf(FOOD_BASE + 6 to 1, EMERALD to 2)),
+        Recipe("Зелье невидимости", POTION_BASE + 3, 1, listOf(FOOD_BASE + 18 to 1, DIAMOND to 1, REDSTONE to 1))
     )
 
     private fun itemName(i: Int): String {
@@ -394,6 +451,10 @@ class GameView(context: Context) : View(context) {
             IT_SWD_WOOD -> "Дер. меч"
             IT_SWD_WOOD + 1 -> "Каменный меч"
             IT_SWD_WOOD + 2 -> "Жел. меч"
+            POTION_BASE -> "Зелье лечения"
+            POTION_BASE + 1 -> "Зелье скорости"
+            POTION_BASE + 2 -> "Зелье защиты"
+            POTION_BASE + 3 -> "Зелье невидимости"
             else -> "?"
         }
     }
@@ -406,6 +467,10 @@ class GameView(context: Context) : View(context) {
         toolKind(i) == 4 -> 0xFFE0E0E0.toInt()
         i == IT_BARR -> 0xFFA1887F.toInt()
         i == IT_TORCH -> 0xFFFF9800.toInt()
+        i == POTION_BASE -> 0xFFFF5470.toInt()
+        i == POTION_BASE + 1 -> 0xFF4FC3F7.toInt()
+        i == POTION_BASE + 2 -> 0xFFC0CA33.toInt()
+        i == POTION_BASE + 3 -> 0xFFB39DDB.toInt()
         isFood(i) -> 0xFFFFF176.toInt()
         else -> 0xFF9E9E9E.toInt()
     }
@@ -418,6 +483,10 @@ class GameView(context: Context) : View(context) {
         toolKind(i) == 4 -> "M"
         i == IT_BARR -> "Б"
         i == IT_TORCH -> "F"
+        i == POTION_BASE -> "H"
+        i == POTION_BASE + 1 -> "S"
+        i == POTION_BASE + 2 -> "D"
+        i == POTION_BASE + 3 -> "I"
         isFood(i) -> "E"
         else -> "?"
     }
@@ -608,6 +677,10 @@ class GameView(context: Context) : View(context) {
     private fun update(dt: Float) {
         animTime += dt
         grawDecreases(dt)
+        for (i in 0..2) if (potionT[i] > 0f) potionT[i] = max(0f, potionT[i] - dt)
+        if (settingsToastT > 0f) settingsToastT -= dt
+        if (mineTick > 0f) mineTick = max(0f, mineTick - dt)
+        deepest = max(deepest, (py / tilePx).toInt())
         if (state == State.PLAY && alive) {
             t += dt
             gameStartT += dt
@@ -618,6 +691,33 @@ class GameView(context: Context) : View(context) {
             updateCats(dt)
             updateSpawns(dt)
             updateHunger(dt)
+            walkPhase += dt * (if (abs(joyDx) > 0.1f || moveTgX >= 0f) 11f else 3f)
+            if (levelKind == 1) {
+                ambientT -= dt
+                if (ambientT <= 0f) {
+                    ambientT = 6f + Math.random().toFloat() * 9f
+                    sound.ambientDrip()
+                }
+            }
+            eventT -= dt
+            if (eventT <= 0f) {
+                eventT = 40f + Math.random().toFloat() * 50f
+                triggerEvent()
+            }
+            if (holdActive) {
+                holdT -= dt
+                if (holdT <= 0f) {
+                    holdT = 0.16f
+                    tapOnBoard(holdSx, holdSy)
+                }
+            }
+            if (levelKind == 0 && !reduceMotion) {
+                leafTimer -= dt
+                if (leafTimer <= 0f) {
+                    leafTimer = 0.3f
+                    spawnLeaf()
+                }
+            }
         }
         updateParticles(dt)
         shake = max(0f, shake - dt * 3f)
@@ -644,7 +744,7 @@ class GameView(context: Context) : View(context) {
 
     private fun updatePlayer(dt: Float) {
         val t = tilePx
-        val speed = 175f * scale * (1f + upg[1] * 0.06f)
+        val speed = 175f * scale * (1f + upg[1] * 0.06f) * (if (potionT[0] > 0f) 1.5f else 1f)
         var hx = 0f
         if (joyOn) {
             val maxD = 70f * scale
@@ -738,6 +838,23 @@ class GameView(context: Context) : View(context) {
         moveTgY = -1f
         genWorld()
         buildMini()
+        if (levelKind == 0 && levelIdx % 10 == 0) {
+            val bx = mapW / 2 * tilePx
+            val by = (surfaceTop.getOrElse(mapW / 2) { 40 }) * tilePx - tilePx * 0.5f
+            val boss = Cat(bx, by, 18f + levelIdx * 0.3f, 0f, 0f, 1, 0f)
+            boss.boss = true
+            cats.add(boss)
+            msgShow = 3f
+            msgTitle = "👑 Король тилкайо!"
+            msgSub = "Победи его, чтобы открыть следующий мир"
+        }
+        weather = if (reduceMotion) 0 else when {
+            levelKind == 1 -> 0
+            levelIdx % 7 == 0 -> 1
+            levelIdx % 9 == 0 -> 2
+            else -> 0
+        }
+        biome = if (levelKind == 1) levelIdx % 3 else (levelIdx / 7) % 3
         runKills = 0
         runStXp = xp
         tutorialT = if (levelKind == 0 && levelIdx == 1) 16f else 0f
@@ -755,7 +872,7 @@ class GameView(context: Context) : View(context) {
     private fun maxHunger(): Float = 20f + upg[4] * 2f
 
     private fun genWorld() {
-        val seed = levelIdx * 7919L + levelKind * 104729L + 31337L
+        val seed = levelIdx * 7919L + levelKind * 104729L + 31337L + userSeed
         worldSeed = seed
         val p = java.util.Random(seed)
         mapW = 140
@@ -1041,9 +1158,22 @@ class GameView(context: Context) : View(context) {
         }
     }
 
+    private fun blockNeedTier(b: Int): Int = when (b) {
+    DIAMOND -> 3; EMERALD -> 2; GOLD -> 2; IRON -> 1; REDSTONE -> 1; LAPIS -> 1
+    OBSIDIAN -> 4; else -> 0
+}
+    private fun tierName(t: Int): String = when (t) { 1 -> "каменная"; 2 -> "железная"; 3 -> "алмазная"; 4 -> "золотая/алмазная"; else -> "любая" }
+
     private fun mineCell(cx: Int, cy: Int) {
         val b = map[cy][cx]
+        mineTick = 0.35f
         if (b == FLOOR || b == BEDROCK) return
+        val need = blockNeedTier(b)
+        if (need > 0 && (toolKind(handItem()) != 1 || toolTier(handItem()) < need) && msgShow <= 0f) {
+            msgShow = 2f
+            msgTitle = "🔨 Нужен кирка+" + tierName(need)
+            msgSub = blockName(b) + " слишком прочный для этого инструмента"
+        }
         val rate = mineRate(handItem(), b) * (1f + upg[2] * 0.1f)
         blockDmg[cy][cx] += rate
         if (blockDmg[cy][cx] >= blockHardness(b)) {
@@ -1055,6 +1185,8 @@ class GameView(context: Context) : View(context) {
 
     private fun breakBlock(cx: Int, cy: Int) {
         val b = map[cy][cx]
+        unlockAchievement("miner", "Копатель", "Добыт первый блок")
+        if (b == DIAMOND) unlockAchievement("diamond", "Алмазная жила", "Найден алмаз")
         val wx = cx * tilePx + tilePx / 2
         val wy = cy * tilePx + tilePx / 2
         blockDmg[cy][cx] = 0f
@@ -1079,7 +1211,7 @@ class GameView(context: Context) : View(context) {
             addItem(WOOD, 1)
             giveXp(1f)
         }
-        sound.breakBlock(isOre(b))
+                    sound.breakBlock(isOre(b), b == DIRT || b == FLOOR)
         if (Math.random() < 0.10) addItem(FOOD_BASE + (Math.random() * 60).toInt().coerceIn(0, 59), 1)
         checkGoal()
     }
@@ -1103,13 +1235,15 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun hitCat(cat: Cat) {
-        if (penalty > 0f) return
-        val dmg = swordDmg(handItem()) + upg[3]
+        if (penalty > 0f && !cat.boss) return
+        val dmg = (swordDmg(handItem()) + upg[3]) * (if (cat.boss) 1f else 1.4f)
         cat.hp -= dmg
         spawnBurst(cat.x, cat.y, 0xFFFF6B81.toInt())
-        sound.hit()
+        if (vibroOn) vibrate(if (cat.boss) 60 else 25)
+        sound.catHurt()
         if (cat.hp <= 0) killCat(cat)
-        catPenalty()
+        if (!cat.boss) catPenalty()
+        else if (penalty > 0f) penalty = 0f
     }
 
     private fun catPenalty() {
@@ -1124,10 +1258,15 @@ class GameView(context: Context) : View(context) {
     private fun killCat(c: Cat) {
         cats.remove(c)
         runKills++
-        addItem(FOOD_BASE + (Math.random() * 60).toInt().coerceIn(0, 59), 1)
-        giveXp(3f)
-        grace = max(grace, 60f)
-        sound.meow()
+        sound.catDeath()
+        for (i in 0..15) spawnBurst(c.x + rand(-tilePx, tilePx), c.y + rand(-tilePx, tilePx), if (c.boss) 0xFFFFD54A.toInt() else 0xFFFF6B81.toInt())
+        if (c.boss) {
+            addItem(GOLD, 4); addItem(DIAMOND, 2); giveXp(30f); unlockAchievement("boss", "Победитель короля", "Ты одолел Короля тилкайо")
+        } else {
+            addItem(FOOD_BASE + (Math.random() * 60).toInt().coerceIn(0, 59), 1)
+            giveXp(3f)
+            grace = max(grace, 60f)
+        }
     }
 
     private fun checkGoal() {
@@ -1135,6 +1274,7 @@ class GameView(context: Context) : View(context) {
             won = true
             val bonus = goalNeed * 3
             giveXp(bonus.toFloat())
+            unlockAchievement("win", "Победитель", "Пройден мир")
             alive = false
             state = State.OVER
             if (levelKind == 0) { if (levelIdx > bestWorld) { bestWorld = levelIdx; prefs.edit().putInt("bestWorld", bestWorld).apply() } }
@@ -1185,11 +1325,21 @@ class GameView(context: Context) : View(context) {
     private fun eatItem(idx: Int) {
         if (idx !in 0 until inv.size) return
         val item = inv[idx].item
+        sound.eat()
+        if (isPotion(item)) {
+            removeItem(item, 1)
+            when (item) {
+                POTION_BASE -> { hp = min(maxHp(), hp + 12f); spawnBurst(px, py - tilePx * 0.4f, 0xFFFF5470.toInt()) }
+                POTION_BASE + 1 -> potionT[0] = potionT[0].coerceAtLeast(30f)
+                POTION_BASE + 2 -> potionT[1] = potionT[1].coerceAtLeast(30f)
+                POTION_BASE + 3 -> potionT[2] = potionT[2].coerceAtLeast(20f)
+            }
+            return
+        }
         val f = foodOf(item) ?: return
         hunger = min(maxHunger(), hunger + f.hunger.toFloat())
         if (f.heal != 0) hp = min(maxHp(), hp + f.heal.toFloat())
         removeItem(item, 1)
-        sound.eat()
     }
 
     private fun giveXp(add: Float) {
@@ -1205,10 +1355,57 @@ class GameView(context: Context) : View(context) {
         if (leveled) {
             sound.levelUp()
             saveProgress()
+            if (level >= 5) unlockAchievement("lvl5", "Опытный игрок", "5 уровень")
         }
     }
 
     // ==================== КОТЫ ====================
+    private fun triggerEvent() {
+        when ((Math.random() * 3).toInt()) {
+            0 -> { // дождь из рыбы
+                repeat(3) { addItem(FOOD_BASE + 17 + (Math.random() * 4).toInt().coerceIn(0, 3), 1) }
+                msgShow = 3f; msgTitle = "🐟 Дождь из рыбы!"; msgSub = "+3 рыбы в рюкзак"
+                spawnBurst(px, py - tilePx * 0.4f, 0xFF6FE3FF.toInt())
+            }
+            1 -> { // метеоритный дождь
+                repeat(2) { addItem(listOf(IRON, GOLD, COAL, DIAMOND)[(Math.random() * 4).toInt()], 1) }
+                msgShow = 3f; msgTitle = "☄ Метеоритный дождь!"; msgSub = "+2 руды"
+                spawnBurst(px, py - tilePx * 0.4f, 0xFFFFD54A.toInt())
+            }
+            else -> { // удачный момент
+                giveXp(15f)
+                msgShow = 3f; msgTitle = "✨ Удачный момент!"; msgSub = "+15 XP"
+            }
+        }
+    }
+
+    private fun spawnLeaf() {
+        val t = tilePx
+        val cx = 2 + (Math.random() * (mapW - 4)).toInt()
+        val cy = surfaceTop.getOrElse(cx) { 40 } - 3
+        if (cy < 2) return
+        particles.add(
+            Particle(
+                cx * t + rand(0f, t), cy * t + t,
+                rand(-12f, 12f) * scale, rand(18f, 42f) * scale,
+                rand(2.4f, 4.5f), rand(0f, 1f),
+                if (Math.random() < 0.3) 0xFF9C6B30.toInt() else 0xFF4C8C3F.toInt(),
+                2.5f * scale
+            )
+        )
+    }
+
+    private fun unlockAchievement(key: String, title: String, sub: String) {
+        if (prefs.getBoolean("ach_" + key, false)) return
+        prefs.edit().putBoolean("ach_" + key, true).apply()
+        achCount++
+        prefs.edit().putInt("achCount", achCount).apply()
+        msgShow = 3.5f
+        msgTitle = "🏆 Достижение: " + title
+        msgSub = sub + " • всего: " + achCount
+        sound.levelUp()
+    }
+
     private fun updateSpawns(dt: Float) {
         if (grace > 0f) return
         if (cats.size >= catCount) return
@@ -1236,7 +1433,7 @@ class GameView(context: Context) : View(context) {
     private fun updateCats(dt: Float) {
         val t = tilePx
         val catSpeed = 66f * scale * (if (levelKind == 0) (1f + levelIdx * 0.006f) else (1f + levelIdx * 0.03f))
-        val chase = grace <= 0f
+        val chase = grace <= 0f && potionT[2] <= 0f
         val hw = t * 0.34f
         val hh = t * 0.28f
         val it = cats.iterator()
@@ -1289,10 +1486,12 @@ class GameView(context: Context) : View(context) {
                 c.dir = dir
                 val xn = c.x + dir * catSpeed * dt
                 val front = cellX(xn + dir * hw)
-                if (!solidAt(front, cellY(c.y - hh * 0.2f)) && !solidAt(front, cellY(c.y + hh * 0.3f))) {
+                val frontFree = !solidAt(front, cellY(c.y - hh * 0.2f)) && !solidAt(front, cellY(c.y + hh * 0.3f))
+                val pitAhead = grounded && !solidAt(front, footRow)
+                if (frontFree && !pitAhead) {
                     c.x = xn
-                } else {
-                    if (grounded) c.vy = -t * 13f
+                } else if (grounded) {
+                    c.vy = -t * 14.5f
                 }
             } else if (!chase && c.calm <= 0f) {
                 c.x += cos(animTime * 0.7f + c.hp) * catSpeed * 0.3f * dt
@@ -1331,7 +1530,8 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun damagePlayer(v: Float) {
-        hp -= v
+        val real = if (potionT[1] > 0f) v * 0.5f else v
+        hp -= real
         flash = 1f
         if (shakeOn) shake = 1f
         if (hp <= 0f) {
@@ -1406,36 +1606,62 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun drawCard(c: Canvas, r: RectF) {
+        val rad = 12f * scale
+        val bgTop = if (lightTheme) 0xFFF1E3C3.toInt() else 0xFF17305A.toInt()
+        val bgBot = if (lightTheme) 0xFFD9C491.toInt() else 0xFF0A1426.toInt()
+        val bd1 = if (lightTheme) 0xFF6E5A2E.toInt() else 0xFF3E5C8E.toInt()
+        val bd2 = if (lightTheme) 0xFFB79A5A.toInt() else 0xFF6B8FC7.toInt()
         fill.shader = null
-        fill.color = 0xF00F241A.toInt()
-        c.drawRoundRect(r, 26f * scale, 26f * scale, fill)
-        stroke.color = 0x66FFFFFF.toInt()
-        stroke.strokeWidth = 2f * scale
-        c.drawRoundRect(r, 26f * scale, 26f * scale, stroke)
+        fill.color = Color.argb(if (lightTheme) 120 else 0x88, 0, 0, 0)
+        c.drawRoundRect(RectF(r.left + 4f * scale, r.top + 5f * scale, r.right + 4f * scale, r.bottom + 5f * scale), rad, rad, fill)
+        fill.shader = LinearGradient(r.left, r.top, r.left, r.bottom,
+            intArrayOf(bgTop, bgBot), null, Shader.TileMode.CLAMP)
+        c.drawRoundRect(r, rad, rad, fill)
+        fill.shader = null
+        stroke.color = bd1
+        stroke.strokeWidth = 3f * scale
+        c.drawRoundRect(RectF(r.left + 1.5f * scale, r.top + 1.5f * scale, r.right - 1.5f * scale, r.bottom - 1.5f * scale), rad, rad, stroke)
+        stroke.color = bd2
+        stroke.strokeWidth = 1f * scale
+        c.drawRoundRect(RectF(r.left + 5f * scale, r.top + 5f * scale, r.right - 5f * scale, r.bottom - 5f * scale), rad * 0.7f, rad * 0.7f, stroke)
+        fill.color = Color.argb(if (lightTheme) 0x44 else 0x1F, 255, 255, 255)
+        c.drawRoundRect(RectF(r.left + 8f * scale, r.top + 7f * scale, r.right - 8f * scale, r.top + 15f * scale), 7f * scale, 7f * scale, fill)
+        fill.color = 0xFFC9A24A.toInt()
+        val stud = 3f * scale
+        for (sx in floatArrayOf(r.left + 12f * scale, r.right - 12f * scale)) {
+            for (sy in floatArrayOf(r.top + 12f * scale, r.bottom - 12f * scale)) c.drawCircle(sx, sy, stud, fill)
+        }
     }
 
     private fun drawRoundBtnBg(c: Canvas, r: RectF) {
         fill.shader = null
-        fill.color = 0x55264037.toInt()
+        fill.color = 0xFF1D3557.toInt()
         c.drawRoundRect(r, r.height() / 2, r.height() / 2, fill)
-        stroke.color = 0x3388FFC2.toInt()
-        stroke.strokeWidth = 1.5f * scale
+        stroke.color = 0xFFC9A24A.toInt()
+        stroke.strokeWidth = 2f * scale
         c.drawRoundRect(r, r.height() / 2, r.height() / 2, stroke)
+        fill.color = 0x22FFFFFF
+        c.drawRoundRect(RectF(r.left + r.height() * 0.2f, r.top + r.height() * 0.18f, r.right - r.height() * 0.2f, r.top + r.height() * 0.42f), r.height() / 2, r.height() / 2, fill)
     }
 
     private fun drawButton(c: Canvas, r: RectF, label: String, style: BtnStyle) {
-        val grad = when (style) {
-            BtnStyle.PRIMARY -> intArrayOf(0xFF2E9E5B.toInt(), 0xFF1E6B3E.toInt())
-            BtnStyle.WARN -> intArrayOf(0xFFE0515B.toInt(), 0xFF8E2C33.toInt())
-            BtnStyle.SECONDARY -> intArrayOf(0xFF2C4A3C.toInt(), 0xFF1B3025.toInt())
+        val top: Int
+        val bot: Int
+        val border: Int
+        when (style) {
+            BtnStyle.PRIMARY -> { top = 0xFF4F86C6.toInt(); bot = 0xFF2A5384.toInt(); border = 0xFFE0A94A.toInt() }
+            BtnStyle.WARN -> { top = 0xFFB14A54.toInt(); bot = 0xFF6E232A.toInt(); border = 0xFFE07A5A.toInt() }
+            BtnStyle.SECONDARY -> { top = 0xFF33527E.toInt(); bot = 0xFF1B3050.toInt(); border = 0xFF6B8FC7.toInt() }
         }
-        fill.shader = LinearGradient(r.left, r.top, r.left, r.bottom, grad, null, Shader.TileMode.CLAMP)
-        c.drawRoundRect(r, r.height() / 2, r.height() / 2, fill)
+        fill.shader = LinearGradient(r.left, r.top, r.left, r.bottom, intArrayOf(top, bot), null, Shader.TileMode.CLAMP)
+        c.drawRoundRect(r, 8f * scale, 8f * scale, fill)
         fill.shader = null
-        stroke.color = 0x55FFFFFF.toInt()
-        stroke.strokeWidth = 1.5f * scale
-        c.drawRoundRect(r, r.height() / 2, r.height() / 2, stroke)
-        text.color = 0xFFFFFFFF.toInt()
+        fill.color = 0x26FFFFFF
+        c.drawRoundRect(RectF(r.left + 4f * scale, r.top + 3f * scale, r.right - 4f * scale, r.top + r.height() * 0.42f), 6f * scale, 6f * scale, fill)
+        stroke.color = border
+        stroke.strokeWidth = 2f * scale
+        c.drawRoundRect(r, 8f * scale, 8f * scale, stroke)
+        text.color = 0xFFFFF3D6.toInt()
         text.isFakeBoldText = true
         text.textAlign = Paint.Align.CENTER
         text.textSize = 15f * scale
@@ -1454,12 +1680,18 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun drawBar(c: Canvas, r: RectF, frac: Float, color: Int, bg: Int) {
+        fill.shader = null
         fill.color = bg
-        c.drawRoundRect(r, r.height() / 2, r.height() / 2, fill)
+        c.drawRoundRect(r, 3f * scale, 3f * scale, fill)
         if (frac > 0f) {
             fill.color = color
-            c.drawRoundRect(RectF(r.left, r.top, r.left + r.width() * frac.coerceIn(0f, 1f), r.bottom), r.height() / 2, r.height() / 2, fill)
+            c.drawRoundRect(RectF(r.left, r.top, r.left + r.width() * frac.coerceIn(0f, 1f), r.bottom), 3f * scale, 3f * scale, fill)
+            fill.color = 0x40FFFFFF
+            c.drawRoundRect(RectF(r.left + 2f * scale, r.top + 1f * scale, r.left + r.width() * frac.coerceIn(0f, 1f) - 2f * scale, r.top + r.height() * 0.45f), 2f * scale, 2f * scale, fill)
         }
+        stroke.color = 0x88000000.toInt()
+        stroke.strokeWidth = 1f * scale
+        c.drawRoundRect(r, 3f * scale, 3f * scale, stroke)
     }
 
     // ==================== ВВОД ====================
@@ -1480,12 +1712,18 @@ class GameView(context: Context) : View(context) {
                         joyDx = dx / len * cl
                         joyDy = dy / len * cl
                     }
+                } else if (state == State.PLAY && holdActive) {
+                    holdSx = event.x
+                    holdSy = event.y
+                    holdT = 0f
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 joyOn = false
                 joyDx = 0f
                 joyDy = 0f
+                holdActive = false
+                holdT = 0f
             }
         }
         return true
@@ -1522,7 +1760,14 @@ class GameView(context: Context) : View(context) {
             sel = if (sel == i) -1 else i
             return
         }
-        if (!l.joy.contains(ux, uy)) { tapOnBoard(x, y); return }
+        if (!l.joy.contains(ux, uy)) {
+            holdActive = true
+            holdSx = x
+            holdSy = y
+            holdT = 0.16f
+            tapOnBoard(x, y)
+            return
+        }
         joyOn = true
         joyOx = ux
         joyOy = uy
@@ -1547,6 +1792,7 @@ class GameView(context: Context) : View(context) {
         msgTitle = "😻 Котик стал твоим другом!"
         msgSub = "Следует за тобой: +1 XP каждые 8 с"
         sound.meow()
+        unlockAchievement("tame", "Друг котиков", "Котик приручен")
         if (cats.count { it.tame } >= 3) grace = max(grace, 120f)
     }
 
@@ -1648,6 +1894,16 @@ class GameView(context: Context) : View(context) {
                             c.drawRect(bx, sy - bh, bx + 1.7f * scale, sy, fill)
                         }
                     }
+                    if (b == WOOD && cy > 0 && map[cy - 1][cx] == FLOOR) {
+                        // крона дерева
+                        val sway = sin(animTime * 1.5f + cx) * 2f * scale
+                        fill.color = 0xFF2E7D32.toInt()
+                        c.drawOval(RectF(sx - t * 0.8f + sway, sy - t * 1.6f, sx + t * 1.8f + sway, sy + t * 0.05f), fill)
+                        fill.color = 0xFF43A047.toInt()
+                        c.drawOval(RectF(sx - t * 0.55f + sway, sy - t * 1.42f, sx + t * 1.55f + sway, sy + t * 0.02f), fill)
+                        fill.color = 0xFF66BB6A.toInt()
+                        c.drawOval(RectF(sx - t * 0.25f + sway, sy - t * 1.28f, sx + t * 1.25f + sway, sy + t * 0.0f), fill)
+                    }
                     if (b == CHEST) {
                         fill.shader = RadialGradient(sx + t / 2, sy + t / 2, t * 1.35f, intArrayOf(0x66FFE082.toInt(), 0x26FFD75E.toInt(), 0x00FFD75E.toInt()), null, Shader.TileMode.CLAMP)
                         c.drawCircle(sx + t / 2, sy + t / 2, t * 1.35f, fill)
@@ -1696,8 +1952,43 @@ class GameView(context: Context) : View(context) {
             fill.color = Color.argb((((depthFrac - 0.35f) / 0.65f) * 120f).toInt().coerceIn(0, 120), 0, 0, 0)
             c.drawRect(0f, 0f, W, H, fill)
         }
+        // биомный оттенок (в шахте: лава/лёд/джунгли)
+        if (levelKind == 1) {
+            val (r, g, b) = when (biome) { 0 -> Triple(255, 90, 30); 1 -> Triple(120, 180, 255); else -> Triple(80, 180, 70) }
+            fill.color = Color.argb(34, r, g, b)
+            c.drawRect(0f, 0f, W, H, fill)
+        }
+        // тема мира на поверхности (холод/пустыня)
+        if (levelKind == 0 && worldTheme == 1) {
+            fill.color = Color.argb(26, 150, 185, 255)
+            c.drawRect(0f, 0f, W, H, fill)
+        } else if (levelKind == 0 && worldTheme == 2) {
+            fill.color = Color.argb(26, 255, 200, 140)
+            c.drawRect(0f, 0f, W, H, fill)
+        }
+        if (weather != 0 && !reduceMotion && depthFrac < 0.45f) drawWeatherFx(c)
         val vg = vignette
         if (vg != null) c.drawRect(0f, 0f, W, H, vg)
+    }
+
+    private fun drawWeatherFx(c: Canvas) {
+        val s = scale
+        val rnd = java.util.Random((animTime * 0.25f).toLong())
+        if (weather == 1) {
+            fill.color = 0x66D6EFFF.toInt()
+            for (i in 0 until 34) {
+                val x = (rnd.nextFloat() * W + animTime * 260f * s) % (W + 40f * s) - 20f * s
+                val y = (rnd.nextFloat() * H + animTime * 520f * s) % H
+                c.drawRect(x, y, x + 1.5f * s, y + 10f * s, fill)
+            }
+        } else if (weather == 2) {
+            fill.color = 0xCCFFFFFF.toInt()
+            for (i in 0 until 60) {
+                val x = (rnd.nextFloat() * W + animTime * 30f * s) % W
+                val y = (rnd.nextFloat() * H + animTime * 70f * s) % H
+                c.drawRect(x, y, x + 2f * s, y + 2f * s, fill)
+            }
+        }
     }
 
     private fun drawPlayer(c: Canvas, camX: Float, camY: Float) {
@@ -1705,36 +1996,78 @@ class GameView(context: Context) : View(context) {
         val sx = px + camX
         val sy = py + camY
         val face = if (lookDir >= 0) 1 else -1
+        val moveF = abs(joyDx) > 0.1f || moveTgX >= 0f
+        val squash = if (moveF) 1f + 0.07f * sin(walkPhase) else 1f + 0.04f * sin(animTime * 1.7f)
+        val r = t * 0.46f
         fill.shader = null
         // тень
         fill.color = 0x55000000.toInt()
-        c.drawOval(RectF(sx - t * 0.36f, sy + t * 0.24f, sx + t * 0.36f, sy + t * 0.5f), fill)
-        // ноги + ботинки
-        fill.color = 0xFF5B3A1E.toInt()
-        c.drawRect(sx - t * 0.2f, sy + t * 0.02f, sx - t * 0.04f, sy + t * 0.3f, fill)
-        c.drawRect(sx + t * 0.04f, sy + t * 0.02f, sx + t * 0.2f, sy + t * 0.3f, fill)
-        fill.color = 0xFF3A3A3A.toInt()
-        c.drawRect(sx - t * 0.26f, sy + t * 0.22f, sx + t * 0.26f, sy + t * 0.32f, fill)
-        // тело (футболка)
-        fill.color = 0xFF3E8EDE.toInt()
-        c.drawRect(sx - t * 0.24f, sy - t * 0.36f, sx + t * 0.24f, sy + t * 0.06f, fill)
-        // голова
-        fill.color = 0xFFE8B48C.toInt()
-        c.drawRect(sx - t * 0.18f, sy - t * 0.62f, sx + t * 0.18f, sy - t * 0.28f, fill)
-        // волосы
-        fill.color = 0xFF6E4B2C.toInt()
-        c.drawRect(sx - t * 0.18f, sy - t * 0.62f, sx + t * 0.18f, sy - t * 0.52f, fill)
-        if (face >= 0) c.drawRect(sx - t * 0.18f, sy - t * 0.62f, sx - t * 0.1f, sy - t * 0.36f, fill)
-        else c.drawRect(sx + t * 0.1f, sy - t * 0.62f, sx + t * 0.18f, sy - t * 0.36f, fill)
-        // глаз
-        fill.color = 0xFF203020.toInt()
-        if (face >= 0) c.drawRect(sx + t * 0.04f, sy - t * 0.48f, sx + t * 0.12f, sy - t * 0.42f, fill)
-        else c.drawRect(sx - t * 0.12f, sy - t * 0.48f, sx - t * 0.04f, sy - t * 0.42f, fill)
-        // предмет в руке (в сторону взгляда)
-        if (sel in 0 until inv.size) {
+        c.drawOval(RectF(sx - r, sy + r * 0.5f, sx + r, sy + r * 0.9f), fill)
+
+        val cy = sy - r * (squash - 1f)
+
+        // ушки-плавники (как в первой версии)
+        val earL = Path()
+        earL.moveTo(sx - r * 0.72f, cy - r * 0.12f)
+        earL.lineTo(sx - r * 0.55f, cy - r * 1.05f)
+        earL.lineTo(sx - r * 0.02f, cy - r * 0.42f)
+        earL.close()
+        val earR = Path()
+        earR.moveTo(sx + r * 0.72f, cy - r * 0.12f)
+        earR.lineTo(sx + r * 0.55f, cy - r * 1.05f)
+        earR.lineTo(sx + r * 0.02f, cy - r * 0.42f)
+        earR.close()
+        fill.color = 0xFF4FB7FF.toInt()
+        c.drawPath(earL, fill)
+        c.drawPath(earR, fill)
+
+        // круглое голубое тело
+        val bodyGrad = LinearGradient(sx, cy - r, sx, cy + r, 0xFFDDF9FF.toInt(), 0xFF4FB7FF.toInt(), Shader.TileMode.CLAMP)
+        fill.shader = bodyGrad
+        c.drawOval(RectF(sx - r, cy - r, sx + r, cy + r), fill)
+        fill.shader = null
+        stroke.color = 0x8C0A283C.toInt()
+        stroke.strokeWidth = max(2f, r * 0.1f)
+        c.drawOval(RectF(sx - r, cy - r, sx + r, cy + r), stroke)
+
+        // глаза — смотрят в сторону движения
+        val ex = face * r * 0.22f
+        fill.color = 0xFF0A2233.toInt()
+        c.drawOval(RectF(sx - r * 0.8f + ex * 0.5f, cy - r * 0.55f, sx - r * 0.3f + ex * 0.5f, cy - r * 0.12f), fill)
+        c.drawOval(RectF(sx + r * 0.3f + ex * 0.5f, cy - r * 0.55f, sx + r * 0.8f + ex * 0.5f, cy - r * 0.12f), fill)
+        fill.color = 0xE6FFFFFF.toInt()
+        c.drawCircle(sx - r * 0.62f + ex * 0.5f, cy - r * 0.44f, r * 0.09f, fill)
+        c.drawCircle(sx + r * 0.48f + ex * 0.5f, cy - r * 0.44f, r * 0.09f, fill)
+
+        // румянец
+        fill.color = Color.argb(90, 255, 120, 150)
+        c.drawOval(RectF(sx - r * 1.02f, cy - r * 0.18f, sx - r * 0.55f, cy + r * 0.04f), fill)
+        c.drawOval(RectF(sx + r * 0.55f, cy - r * 0.18f, sx + r * 1.02f, cy + r * 0.04f), fill)
+
+        // розовый шарф
+        fill.color = 0xFFFF5470.toInt()
+        c.drawRoundRect(RectF(sx - r * 0.75f, cy + r * 0.1f, sx + r * 0.75f, cy + r * 0.52f), r * 0.18f, r * 0.18f, fill)
+        val scarf = Path()
+        scarf.moveTo(sx - r * 0.32f, cy + r * 0.48f)
+        scarf.lineTo(sx - r * 0.75f, cy + r * 1.1f)
+        scarf.lineTo(sx - r * 0.15f, cy + r * 0.9f)
+        scarf.close()
+        fill.color = 0xFFE0486A.toInt()
+        c.drawPath(scarf, fill)
+
+        // предмет / размах
+        if (mineTick > 0f && sel in 0 until inv.size) {
+            val p = (1f - mineTick / 0.35f).coerceIn(0f, 1f)
+            val swing = sin(p * Math.PI.toFloat()) * 0.9f
+            c.save()
+            c.translate(sx + face * r * 1.0f, cy + r * 0.3f)
+            c.rotate(face * 60f * swing)
+            drawItemIcon(c, face * r * 0.6f, 0f, inv[sel].item)
+            c.restore()
+        } else if (sel in 0 until inv.size) {
             val hand = inv[sel].item
-            if (isWeapon(hand) || isTool(hand) || hand == IT_TORCH || hand == IT_BARR || isFood(hand)) {
-                drawItemIcon(c, sx + face * t * 0.42f, sy - t * 0.1f, hand)
+            if (isWeapon(hand) || isTool(hand) || hand == IT_TORCH || hand == IT_BARR || isConsumable(hand)) {
+                drawItemIcon(c, sx + face * r * 1.15f, cy + r * 0.3f, hand)
             }
         }
     }
@@ -1745,16 +2078,27 @@ class GameView(context: Context) : View(context) {
         val bmp = catBitmaps[((cat.hp.toInt() % catBitmaps.size) + catBitmaps.size) % catBitmaps.size]
         val sx = cat.x + camX
         val sy = cat.y + camY
-        val bob = sin(animTime * 6f + cat.hp) * 3f * scale
+        val mult = if (cat.boss) 1.75f else 1f
+        val bob = sin(animTime * 6f + cat.hp) * 3f * scale * (if (cat.boss) 1.2f else 1f)
         fill.shader = null
-        // мягкая тень под котом
         fill.color = 0x66000000.toInt()
-        c.drawOval(RectF(sx - t * 0.5f, sy + t * 0.42f, sx + t * 0.5f, sy + t * 0.64f), fill)
-        // тёплая подсветка — кота видно на любом фоне (у приручённого — зелёная)
+        c.drawOval(RectF(sx - t * 0.5f * mult, sy + t * 0.42f * mult, sx + t * 0.5f * mult, sy + t * 0.64f * mult), fill)
         fill.color = if (cat.tame) 0x4069F0AE.toInt() else 0x28FFD54A.toInt()
-        c.drawCircle(sx, sy + t * 0.05f, t * 0.95f, fill)
-        drawSprite(c, bmp, sx, sy - t * 0.06f + bob, t * 1.02f, cat.dir < 0)
-        if (cat.hp < 3.99f) {
+        c.drawCircle(sx, sy + t * 0.05f * mult, t * 0.95f * mult, fill)
+        drawSprite(c, bmp, sx, sy - t * 0.06f * mult + bob, t * 1.02f * mult, cat.dir < 0)
+        if (cat.boss) {
+            val pulse = 0.5f + 0.5f * sin(animTime * 5f)
+            stroke.color = Color.argb((100 + 80f * pulse).toInt(), 255, 90, 60)
+            stroke.strokeWidth = 3f * scale
+            c.drawCircle(sx, sy - t * 0.06f * mult, t * 1.0f * mult, stroke)
+            text.textAlign = Paint.Align.CENTER
+            text.textSize = 16f * scale
+            c.drawText("👑", sx, sy - t * 1.5f * mult + bob, text)
+            drawBar(
+                c, RectF(sx - t * 0.6f, sy - t * 1.25f * mult, sx + t * 0.6f, sy - t * 1.25f * mult + 5f * scale),
+                (cat.hp / (18f + levelIdx * 0.3f)).coerceIn(0f, 1f), 0xFFFF5470.toInt(), 0x66000000.toInt()
+            )
+        } else if (cat.hp < 3.99f) {
             drawBar(
                 c, RectF(sx - t * 0.3f, sy - t * 1.0f, sx + t * 0.3f, sy - t * 1.0f + 4f * scale),
                 cat.hp / 4f, 0xFFFF5470.toInt(), 0x66000000.toInt()
@@ -1797,7 +2141,7 @@ class GameView(context: Context) : View(context) {
         text.isFakeBoldText = false
         drawBar(c, RectF(12f * s, 32f * s, 12f * s + 150f * s, 38f * s), xp / nextNeed, 0xFFB39DDB.toInt(), 0x66000000.toInt())
 
-        drawIcons(c, 12f * s, 48f * s, "♥", "♥♥♥♥♥", hp / maxHp(), 0xFFFF5470.toInt())
+        drawIcons(c, 12f * s, 48f * s, "♥", "♥♥♥♥♥", hp / maxHp(), if (colorblind) 0xFFFF8A00.toInt() else 0xFFFF5470.toInt())
         drawIcons(c, 12f * s, 68f * s, "🍗", "████████", hunger / maxHunger(), 0xFFFFA726.toInt())
 
         text.textAlign = Paint.Align.RIGHT
@@ -1819,6 +2163,15 @@ class GameView(context: Context) : View(context) {
 
         drawMinimap(c, s)
         drawTutorial(c, s)
+
+        if (potionT[0] > 0f || potionT[1] > 0f || potionT[2] > 0f) {
+            text.textAlign = Paint.Align.LEFT
+            text.textSize = 13f * s
+            var px0 = 12f * s
+            if (potionT[0] > 0f) { text.color = 0xFFB3E5FC.toInt(); c.drawText("⚡ " + ceil(potionT[0]), px0, 92f * s, text); px0 += 86f * s }
+            if (potionT[1] > 0f) { text.color = 0xFFFFE082.toInt(); c.drawText("🛡 " + ceil(potionT[1]), px0, 92f * s, text); px0 += 86f * s }
+            if (potionT[2] > 0f) { text.color = 0xFFCFD8DC.toInt(); c.drawText("👻 " + ceil(potionT[2]), px0, 92f * s, text) }
+        }
 
         if (grace > 0f) {
             val sec = (grace.toInt() % 60).toString().padStart(2, '0')
@@ -1849,6 +2202,7 @@ class GameView(context: Context) : View(context) {
             text.color = 0xFFFFFFFF.toInt()
             val warn = when {
             isFood(inv[sel].item) -> "  [Съесть → в рюкзаке]"
+            isPotion(inv[sel].item) -> "  [Выпить → в рюкзаке]"
             isWeapon(inv[sel].item) -> "  ⚠ удар = -50 HP, блок оружия 10с"
             else -> ""
         }
@@ -1948,15 +2302,24 @@ class GameView(context: Context) : View(context) {
         for (i in 0 until hotbarSize()) {
             val r = l.hot[i]
             fill.shader = null
-            fill.color = if (sel == i) 0x664FC98A.toInt() else 0x55264037.toInt()
-            c.drawRoundRect(r, 10f * s, 10f * s, fill)
+            fill.color = 0xFF0A1526.toInt()
+            c.drawRoundRect(r, 5f * s, 5f * s, fill)
+            if (sel == i) {
+                fill.color = 0x33FFD24A
+                c.drawRoundRect(RectF(r.left - 2f * s, r.top - 2f * s, r.right + 2f * s, r.bottom + 2f * s), 7f * s, 7f * s, fill)
+            }
+            stroke.color = if (sel == i) 0xFFFFD24A.toInt() else 0xFF4A6B9C.toInt()
+            stroke.strokeWidth = (if (sel == i) 2.5f else 1.5f) * s
+            c.drawRoundRect(r, 5f * s, 5f * s, stroke)
             val idx = i
             if (idx < inv.size) {
                 drawItemIcon(c, r.centerX(), r.centerY(), inv[idx].item)
                 text.textAlign = Paint.Align.RIGHT
                 text.textSize = 10f * s
+                text.isFakeBoldText = true
                 text.color = 0xFFFFFFFF.toInt()
                 c.drawText(inv[idx].count.toString(), r.right - 4f * s, r.bottom - 4f * s, text)
+                text.isFakeBoldText = false
             }
         }
     }
@@ -2135,6 +2498,7 @@ class GameView(context: Context) : View(context) {
                     c.drawRect(stx, sty, stx + 1.6f * scale, sty + 1.6f * scale, fill)
                 }
             }
+            drawMountains(c, surfScreenY, nightMix)
             drawClouds(c, surfScreenY)
             // каменные недра под поверхностью (ночью чуть темнее)
             fill.shader = LinearGradient(0f, surfScreenY, 0f, H,
@@ -2169,6 +2533,39 @@ class GameView(context: Context) : View(context) {
             c.drawRect(fx, fy, fx + sz, fy + sz, fill)
         }
         fill.shader = null
+    }
+
+    private fun drawMountains(c: Canvas, surfY: Float, nightMix: Float) {
+        if (surfY <= 0f) return
+        val far = lerpColor(0xFF9FB6D4.toInt(), 0xFF232C44.toInt(), nightMix)
+        val near = lerpColor(0xFF7C94B8.toInt(), 0xFF1A2238.toInt(), nightMix)
+        drawMountainLayer(c, surfY, 0.22f, far)
+        drawMountainLayer(c, surfY, 0.42f, near)
+    }
+
+    private fun drawMountainLayer(c: Canvas, surfY: Float, f: Float, col: Int) {
+        val rnd = java.util.Random(worldSeed + (f * 1000f).toLong())
+        val span = W + 260f * scale
+        val wd = span / 7f
+        val bh = (surfY * 0.55f).coerceAtLeast(50f)
+        val baseX = W / 2f - px * f
+        val peaks = FloatArray(7) { 0.4f + rnd.nextFloat() * 0.6f }
+        var x = ((baseX - span) % span).let { if (it < 0f) it + span else it } - span
+        fill.color = col
+        var i = 0
+        while (x < W + span) {
+            val h = bh * (0.5f + peaks[i % 7] * 0.5f)
+            val path = Path()
+            path.moveTo(x - wd, surfY)
+            path.lineTo(x - wd * 0.3f, surfY - h * 0.45f)
+            path.lineTo(x + wd * 0.18f, surfY - h)
+            path.lineTo(x + wd * 0.6f, surfY - h * 0.5f)
+            path.lineTo(x + wd, surfY)
+            path.close()
+            c.drawPath(path, fill)
+            x += wd
+            i++
+        }
     }
 
     private fun drawClouds(c: Canvas, skyBottom: Float) {
@@ -2210,7 +2607,7 @@ class GameView(context: Context) : View(context) {
         c.drawText("Выживание • добыча • постройка", W / 2f, l.subY, text)
 
         drawButton(c, l.play, "Играть", BtnStyle.PRIMARY)
-        drawButton(c, l.worlds, "Миры и шахты (100 / 30)", BtnStyle.SECONDARY)
+        drawButton(c, l.worlds, "Миры и шахты (500 / 30)", BtnStyle.SECONDARY)
         drawButton(c, l.settings, "Настройки", BtnStyle.SECONDARY)
         drawButton(c, l.exit, "Выход", BtnStyle.SECONDARY)
         drawRoundBtnBg(c, l.mute)
@@ -2220,6 +2617,8 @@ class GameView(context: Context) : View(context) {
         text.color = 0x99FFFFFF.toInt()
         text.textSize = 12f * s
         c.drawText("Уровень " + level + "  •  Мир " + bestWorld + "  •  Шахта " + bestMine, W / 2f, l.infoY, text)
+        text.color = 0x88E0B84A.toInt()
+        c.drawText("🏆 Достижений: " + achCount, W / 2f, l.infoY + 18f * s, text)
     }
 
     private fun tapMenu(x: Float, y: Float) {
@@ -2267,7 +2666,7 @@ class GameView(context: Context) : View(context) {
         text.color = 0xFFFFFFFF.toInt()
         text.isFakeBoldText = true
         text.textSize = 15f * s
-        c.drawText("🌍 Мир " + worldSel + " / 100", card.left + 80f * s, u.wY + 28f * s, text)
+        c.drawText("🌍 Мир " + worldSel + " / 500", card.left + 80f * s, u.wY + 28f * s, text)
         c.drawText("⛏ Шахта " + mineSel + " / 30", card.left + 80f * s, u.mY + 28f * s, text)
         text.isFakeBoldText = false
         text.textSize = 12f * s
@@ -2291,8 +2690,8 @@ class GameView(context: Context) : View(context) {
 
     private fun levelsTap(x: Float, y: Float) {
         val u = levelsUi()
-        if (u.lw.contains(x, y)) { worldSel = if (worldSel == 1) 100 else worldSel - 1 }
-        else if (u.rw.contains(x, y)) { worldSel = if (worldSel == 100) 1 else worldSel + 1 }
+        if (u.lw.contains(x, y)) { worldSel = if (worldSel == 1) 500 else worldSel - 1 }
+        else if (u.rw.contains(x, y)) { worldSel = if (worldSel == 500) 1 else worldSel + 1 }
         else if (u.lm.contains(x, y)) { mineSel = if (mineSel == 1) 30 else mineSel - 1 }
         else if (u.rm.contains(x, y)) { mineSel = if (mineSel == 30) 1 else mineSel + 1 }
         else if (u.pw.contains(x, y)) { levelKind = 0; levelIdx = worldSel; startLevel() }
@@ -2322,6 +2721,12 @@ class GameView(context: Context) : View(context) {
         SettingRow("Тряска экрана", SType.TOGGLE, "shake"),
         SettingRow("Вибрация", SType.TOGGLE, "vibro"),
         SettingRow("Счётчик FPS", SType.TOGGLE, "fps"),
+        SettingRow("Тема интерфейса", SType.CYCLER, "lightTheme", arrayOf("Тёмная", "Светлая")),
+        SettingRow("Режим цветов", SType.CYCLER, "colorblind", arrayOf("Обычные", "Для дальтоников")),
+        SettingRow("Уменьшить движение", SType.TOGGLE, "noMotion"),
+        SettingRow("Погода мира", SType.CYCLER, "worldTheme", arrayOf("Обычно", "Холодно", "Пустыня")),
+        SettingRow("Достижения", SType.ACTION, "achievements"),
+        SettingRow("Копировать прогресс", SType.ACTION, "export"),
         SettingRow("Сброс прогресса", SType.ACTION, "reset"),
         SettingRow("Назад", SType.ACTION, "back")
     )
@@ -2345,12 +2750,38 @@ class GameView(context: Context) : View(context) {
         val card = settingsCard()
         drawCard(c, card)
         titleText(c, "Настройки", W / 2f, card.top + 42f * scale, 20f * scale)
+        val s = scale
+        if (achOpen) {
+            val r = RectF(card.left + 14f * s, card.top + 66f * s, card.right - 14f * s, card.bottom - 74f * s)
+            text.textAlign = Paint.Align.LEFT
+            text.textSize = 12.5f * s
+            text.isFakeBoldText = false
+            var yy = r.top + 8f * s
+            for ((key, title) in achDefs) {
+                val got = prefs.getBoolean("ach_" + key, false)
+                text.color = if (got) 0xFFA9E3C4.toInt() else 0x88A0AAB4.toInt()
+                c.drawText((if (got) "✓ " else "✗ ") + title, r.left + 6f * s, yy, text)
+                yy += 20f * s
+            }
+            text.color = 0x88CFD8DC.toInt()
+            c.drawText("Открыто: " + achCount + " / " + achDefs.size, r.left + 6f * s, yy + 4f * s, text)
+            val back = RectF(r.right - 130f * s, card.bottom - 66f * s, r.right, card.bottom - 16f * s)
+            achBackRect = back
+            drawButton(c, back, "Назад", BtnStyle.SECONDARY)
+            return
+        }
+        achBackRect = null
         val rows = settingRows()
         val (top, rowH) = settingsRowsArea()
-        val s = scale
         for (i in rows.indices) {
             val r = RectF(card.left + 14f * s, top + i * rowH, card.right - 14f * s, top + (i + 1) * rowH - 3f * s)
             drawSettingRow(c, r, rows[i])
+        }
+        if (settingsToastT > 0f) {
+            text.textAlign = Paint.Align.CENTER
+            text.textSize = 12f * s
+            text.color = 0xFFA9E3C4.toInt()
+            c.drawText(settingsToast, W / 2f, card.bottom - 10f * s, text)
         }
     }
 
@@ -2414,6 +2845,11 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun settingsTap(x: Float, y: Float) {
+        if (achOpen) {
+            val br = achBackRect
+            if (br != null && br.contains(x, y)) achOpen = false
+            return
+        }
         val card = settingsCard()
         val (top, rowH) = settingsRowsArea()
         val rows = settingRows()
@@ -2442,11 +2878,28 @@ class GameView(context: Context) : View(context) {
             }
             SType.ACTION -> when (sr.pref) {
                 "reset" -> resetProgress()
+                "achievements" -> achOpen = true
+                "export" -> exportProgress()
+                "achback" -> achOpen = false
                 "back" -> state = prevState
             }
         }
         applySettings()
     }
+
+    private fun exportProgress() {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+    val stats = StringBuilder()
+    stats.append("Tilkayo Run — прогресс\n")
+    stats.append("Уровень ").append(level).append(" • XP ").append(xp.toInt()).append("\n")
+    stats.append("Рекорды: мир ").append(bestWorld).append(", шахта ").append(bestMine).append("\n")
+    stats.append("Достижений: ").append(achCount).append(" / ").append(achDefs.size).append("\n")
+    stats.append("Лучшая глубина: ").append(deepest).append(" блоков")
+    cm.setPrimaryClip(android.content.ClipData.newPlainText("Tilkayo Run", stats.toString()))
+    settingsToast = "Скопировано: " + achCount + " достижений"
+    settingsToastT = 3f
+    saveProgress()
+}
 
     private fun resetProgress() {
         level = 1
@@ -2475,6 +2928,10 @@ class GameView(context: Context) : View(context) {
         vibroOn = prefs.getBoolean("vibro", false)
         fpsOn = prefs.getBoolean("fps", false)
         orient = prefs.getInt("orient", 0).coerceIn(0, 2)
+        lightTheme = prefs.getBoolean("lightTheme", false)
+        colorblind = prefs.getBoolean("colorblind", false)
+        reduceMotion = prefs.getBoolean("noMotion", false)
+        worldTheme = prefs.getInt("worldTheme", 0).coerceIn(0, 2)
         sound.setMusic(musicOn, musicVol / 100f)
         sound.setSfx(sfxOn, sfxVol / 100f)
         applyOrient()
@@ -2510,8 +2967,11 @@ class GameView(context: Context) : View(context) {
         for (i in 0 until 16) {
             val r = slots[i]
             fill.shader = null
-            fill.color = if (i == sel) 0x664FC98A.toInt() else 0x55264037.toInt()
-            c.drawRoundRect(r, 8f * s, 8f * s, fill)
+            fill.color = if (i == sel) 0xFF14305A.toInt() else 0xFF0A1526.toInt()
+            c.drawRoundRect(r, 5f * s, 5f * s, fill)
+            stroke.color = if (i == sel) 0xFFFFD24A.toInt() else 0xFF4A6B9C.toInt()
+            stroke.strokeWidth = (if (i == sel) 2f else 1f) * s
+            c.drawRoundRect(r, 5f * s, 5f * s, stroke)
             if (i < inv.size) {
                 drawItemIcon(c, r.centerX(), r.centerY(), inv[i].item)
                 text.textAlign = Paint.Align.RIGHT
@@ -2527,7 +2987,18 @@ class GameView(context: Context) : View(context) {
         if (sel in 0 until inv.size) {
             val it = inv[sel]
             c.drawText(itemName(it.item) + " × " + it.count, card.left + 16f * s, y + 6f * s, text)
-            if (isFood(it.item)) {
+            if (isPotion(it.item)) {
+                val desc = when (it.item) {
+                    POTION_BASE -> "Мгновенно +12 HP"
+                    POTION_BASE + 1 -> "Скорость ⏱30с"
+                    POTION_BASE + 2 -> "Защита ⏱30с"
+                    POTION_BASE + 3 -> "Невидимость ⏱20с"
+                    else -> ""
+                }
+                text.color = 0xFFDDEEFF.toInt()
+                text.textSize = 11f * s
+                c.drawText(desc, card.left + 16f * s, y + 24f * s, text)
+            } else if (isFood(it.item)) {
                 val f = foodOf(it.item)
                 if (f != null) {
                     text.color = 0x99FFFFFF.toInt()
@@ -2544,7 +3015,7 @@ class GameView(context: Context) : View(context) {
         val eat = RectF(card.left + 16f * s, by, card.left + 16f * s + bw, by + bh)
         val drop = RectF(card.centerX() - bw / 2, by, card.centerX() + bw / 2, by + bh)
         val back = RectF(card.right - 16f * s - bw, by, card.right - 16f * s, by + bh)
-        if (sel in 0 until inv.size && isFood(inv[sel].item)) drawButton(c, eat, "Съесть", BtnStyle.PRIMARY)
+        if (sel in 0 until inv.size && isConsumable(inv[sel].item)) drawButton(c, eat, if (isPotion(inv[sel].item)) "Выпить" else "Съесть", BtnStyle.PRIMARY)
         else drawButton(c, eat, "—", BtnStyle.SECONDARY)
         drawButton(c, drop, "Скинуть", BtnStyle.WARN)
         drawButton(c, back, "Назад", BtnStyle.SECONDARY)
@@ -2577,7 +3048,7 @@ class GameView(context: Context) : View(context) {
         }
         val u = invUi()
         if (sel in 0 until inv.size) {
-            if (isFood(inv[sel].item) && u.eat.contains(x, y)) { eatItem(sel); return }
+            if (isConsumable(inv[sel].item) && u.eat.contains(x, y)) { eatItem(sel); return }
             if (u.drop.contains(x, y)) { removeItem(inv[sel].item, 1); if (sel >= inv.size) sel = inv.size - 1; return }
         }
         if (u.back.contains(x, y)) {
@@ -2905,7 +3376,7 @@ class GameView(context: Context) : View(context) {
                 .build()
             val p = SoundPool.Builder().setMaxStreams(12).setAudioAttributes(attrs).build()
             pool = p
-            val rawNames = listOf("start", "over", "jump", "land") + catSounds.toList() +
+            val rawNames = listOf("start", "over", "jump", "land", "drip", "catdeath") + catSounds.toList() +
                 listOf("hiss1", "hiss2", "hiss3", "hurt1", "hurt2", "hurt3")
             for (n in rawNames) {
                 val rid = context.resources.getIdentifier(n, "raw", context.packageName)
@@ -2947,10 +3418,16 @@ class GameView(context: Context) : View(context) {
 
         fun start() = play("start", 1f, 1f)
         fun tick() = play("jump", 1.1f + Math.random().toFloat() * 0.2f, 0.35f)
-        fun breakBlock(ore: Boolean) = play(if (ore) "hiss1" else "land", rand(), 0.7f)
+        fun breakBlock(ore: Boolean, soft: Boolean = false) = when {
+            ore -> play("hiss1", 1.22f + Math.random().toFloat() * 0.12f, 0.72f)
+            soft -> play("land", 1.12f + Math.random().toFloat() * 0.16f, 0.55f)
+            else -> play("hiss1", 0.72f + Math.random().toFloat() * 0.12f, 0.62f)
+        }
         fun place() = play("start", 0.8f + Math.random().toFloat() * 0.3f, 0.7f)
         fun eat() = play("eat1", 1f, 0.9f)
-        fun hit() = play("hurt1", 1f, 1f)
+        fun catHurt() = play("hurt" + (1 + (Math.random() * 3).toInt()).coerceIn(1, 3), 0.95f + Math.random().toFloat() * 0.15f, 1f)
+        fun catDeath() = play("catdeath", 1f, 1f)
+        fun ambientDrip() = play("drip", 0.75f + Math.random().toFloat() * 0.55f, 0.45f)
         fun levelUp() = play("meow2", 1.6f, 0.9f)
         fun meow() = play(catSounds[(Math.random() * catSounds.size).toInt().coerceIn(0, catSounds.size - 1)], 1f, 0.8f)
         fun over() = play("over", 1f, 1f)
