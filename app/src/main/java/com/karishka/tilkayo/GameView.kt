@@ -170,6 +170,15 @@ class GameView(context: Context) : View(context) {
     private var worldTheme = 0
     private var deepest = 0
     private var worldName = ""
+    private var wasInWater = false
+    private var dailyDay = ""
+    private var dailyType = 0
+    private var dailyTarget = 10
+    private var dailyProg = 0
+    private var dailyDone = false
+    private var dailyToasted = ""
+    private var dailyToastT = 0f
+    private var dailyClaimRect: RectF? = null
 
     private val particles = ArrayList<Particle>()
     private class Particle(var x: Float, var y: Float, var vx: Float, var vy: Float, var life: Float, var t: Float, var color: Int, var size: Float)
@@ -194,7 +203,7 @@ class GameView(context: Context) : View(context) {
     private var bmpA: Bitmap? = null
     private var bmpB: Bitmap? = null
     private val catBitmaps = ArrayList<Bitmap>()
-    private val tileTex = arrayOfNulls<Bitmap>(16)
+    private val tileTex = arrayOfNulls<Bitmap>(17)
 
     private val sound = SoundFx(context.applicationContext)
 
@@ -263,6 +272,12 @@ class GameView(context: Context) : View(context) {
                 msgSub = "Заходи каждый день ради бонусов"
             }
         }
+        dailyDay = prefs.getString("dailyDay", "") ?: ""
+        dailyType = prefs.getInt("dailyType", 0).coerceIn(0, 3)
+        dailyTarget = prefs.getInt("dailyTarget", 10).coerceAtLeast(1)
+        dailyProg = prefs.getInt("dailyProg", 0).coerceIn(0, dailyTarget)
+        dailyDone = prefs.getBoolean("dailyDone", false)
+        ensureDaily()
     }
 
     private fun applyOrient() {
@@ -295,7 +310,9 @@ class GameView(context: Context) : View(context) {
         const val OBSIDIAN = 11
         const val BEDROCK = 12
         const val BAR = 13
+        const val WATER = 14
         const val CHEST = 15
+        const val PORTAL = 16
 
         const val IT_PICK_WOOD = 101
         const val IT_SHO_WOOD = 111
@@ -310,14 +327,15 @@ class GameView(context: Context) : View(context) {
     private fun blockHardness(b: Int): Float = when (b) {
         DIRT -> 1.5f; STONE -> 3f; WOOD -> 2f; COAL -> 3f; IRON -> 4f; GOLD -> 5f
         EMERALD -> 5.5f; DIAMOND -> 6f; REDSTONE -> 4.5f; LAPIS -> 4.5f
-        OBSIDIAN -> 12f; BEDROCK -> 1e9f; BAR -> 35f; CHEST -> 2f; else -> 0f
+        OBSIDIAN -> 12f; BEDROCK -> 1e9f; BAR -> 35f; CHEST -> 2f
+        WATER -> 0f; PORTAL -> 0f; else -> 0f
     }
 
     private fun blockName(b: Int): String = when (b) {
         DIRT -> "Дёрн"; STONE -> "Камень"; WOOD -> "Дерево"; COAL -> "Уголь"; IRON -> "Железо"
         GOLD -> "Золото"; EMERALD -> "Изумруд"; DIAMOND -> "Алмаз"; REDSTONE -> "Редстоун"
         LAPIS -> "Лазурит"; OBSIDIAN -> "Обсидиан"; BEDROCK -> "Бедрок"; BAR -> "Баррикада"
-        CHEST -> "Сундук сокровищ"; else -> "Пол"
+        CHEST -> "Сундук сокровищ"; WATER -> "Вода"; PORTAL -> "Портал"; else -> "Пол"
     }
 
     private fun blockColor(b: Int): Int = when (b) {
@@ -502,6 +520,29 @@ class GameView(context: Context) : View(context) {
         val p = Paint()
         p.color = base
         c.drawRect(0f, 0f, s, s, p)
+        if (b == WATER) {
+            p.color = 0xFF2E6FD8.toInt()
+            c.drawRect(0f, 0f, s, s, p)
+            p.color = 0xFF6FB4F5.toInt()
+            c.drawRect(0f, s - 3f, s, s, p)
+            p.color = 0x88D6F2FF.toInt()
+            for (i in 0 until 6) {
+                val x = ((i * 5) % 16).toFloat()
+                val y = ((i * 3) % 12 + 2).toFloat()
+                c.drawRect(x, y, min(16f, x + 2f), y + 1f, p)
+            }
+            return bmp
+        }
+        if (b == PORTAL) {
+            p.color = 0xFF2A0E3A.toInt()
+            c.drawRect(0f, 0f, s, s, p)
+            p.color = 0xFFB45AE6.toInt()
+            c.drawCircle(8f, 8f, 4.5f, p)
+            p.color = 0xFFE0A8FF.toInt()
+            c.drawCircle(11f, 5f, 1.5f, p)
+            c.drawCircle(5f, 11f, 1.2f, p)
+            return bmp
+        }
         if (b == CHEST) {
             // золотой сундук с замком
             p.color = 0xFFB8802F.toInt()
@@ -584,7 +625,7 @@ class GameView(context: Context) : View(context) {
         fx1 = W - fx0
         fy0 = max(24f * scale, H * 0.05f)
         fy1 = H - fy0
-        for (b in 0..15) tileTex[b] = genTileTex(b)
+        for (b in 0..16) tileTex[b] = genTileTex(b)
         vignette = Paint().apply {
             shader = RadialGradient(W / 2f, H / 2f, max(W, H) * 0.7f, intArrayOf(0x00000000.toInt(), 0x40000000.toInt()), floatArrayOf(0.58f, 1f), Shader.TileMode.CLAMP)
         }
@@ -679,6 +720,7 @@ class GameView(context: Context) : View(context) {
         grawDecreases(dt)
         for (i in 0..2) if (potionT[i] > 0f) potionT[i] = max(0f, potionT[i] - dt)
         if (settingsToastT > 0f) settingsToastT -= dt
+        if (dailyToastT > 0f) dailyToastT -= dt
         if (mineTick > 0f) mineTick = max(0f, mineTick - dt)
         deepest = max(deepest, (py / tilePx).toInt())
         if (state == State.PLAY && alive) {
@@ -738,13 +780,99 @@ class GameView(context: Context) : View(context) {
     private fun cellY(v: Float): Int = (v / tilePx).toInt()
     private fun solidAt(cx: Int, cy: Int): Boolean {
         if (cx < 0 || cy < 0 || cx >= mapW || cy >= mapH) return true
-        return map[cy][cx] != FLOOR
+        val b = map[cy][cx]
+        return b != FLOOR && b != WATER && b != PORTAL
     }
     private fun solidAtP(x: Float, y: Float): Boolean = solidAt(cellX(x), cellY(y))
 
+    private fun inWaterAt(x: Float, y: Float): Boolean {
+        val cx = cellX(x); val cy = cellY(y)
+        return cx in 1 until mapW - 1 && cy in 1 until mapH - 1 && map[cy][cx] == WATER
+    }
+    private fun playerInWater(): Boolean = inWaterAt(px, py + tilePx * 0.12f)
+
+    private fun switchDimension() {
+        levelKind = 1 - levelKind
+        unlockAchievement("portal", "Портал", "Первое путешествие между мирами")
+        giveXp(25f)
+        startLevel(true)
+        msgShow = 2.5f
+        msgTitle = if (levelKind == 1) "🌀 Вход в шахту" else "☀ Возвращение на поверхность"
+        msgSub = worldName + " • +25 XP"
+        sound.portal()
+    }
+
+    // ==================== ЕЖЕДНЕВНОЕ ЗАДАНИЕ ====================
+    private fun ensureDaily() {
+        val df = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date())
+        if (dailyDay != df) {
+            dailyDay = df
+            val p = java.util.Random(df.hashCode().toLong())
+            dailyType = p.nextInt(4)
+            dailyTarget = when (dailyType) {
+                0 -> 20 + p.nextInt(21)
+                1 -> 5 + p.nextInt(6)
+                2 -> 2 + p.nextInt(3)
+                else -> 1 + p.nextInt(2)
+            }
+            dailyProg = 0
+            dailyDone = false
+            saveDaily()
+        }
+    }
+
+    private fun saveDaily() {
+        prefs.edit().putString("dailyDay", dailyDay).putInt("dailyType", dailyType)
+            .putInt("dailyTarget", dailyTarget).putInt("dailyProg", dailyProg)
+            .putBoolean("dailyDone", dailyDone).apply()
+    }
+
+    private fun dailyTick(type: Int) {
+        if (!dailyDone && dailyType == type && dailyProg < dailyTarget) {
+            dailyProg++
+            saveDaily()
+        }
+    }
+
+    private fun dailyDesc(): String = when (dailyType) {
+        0 -> "⛏ Добудь блоков: " + dailyProg + "/" + dailyTarget
+        1 -> "🍖 Съешь еды: " + dailyProg + "/" + dailyTarget
+        2 -> "😻 Приручи котиков: " + dailyProg + "/" + dailyTarget
+        else -> "🌍 Пройди миров: " + dailyProg + "/" + dailyTarget
+    }
+
+    private fun dailyReward(): Int = 60 + level * 10
+
+    private fun dailyPanel(): RectF {
+        val s = scale
+        val bw = min(W * 0.82f, 360f * s)
+        return RectF(W / 2f - bw / 2, H - 116f * s, W / 2f + bw / 2, H - 52f * s)
+    }
+
+    private fun dailyClaim() {
+        if (dailyProg >= dailyTarget && !dailyDone) {
+            dailyDone = true
+            val rw = dailyReward()
+            giveXp(rw.toFloat())
+            points += rw / 10
+            saveDaily()
+            dailyToasted = "Задание дня: +" + rw + " XP и " + rw / 10 + " очков!"
+            dailyToastT = 2.5f
+            sound.levelUp()
+        }
+    }
+
     private fun updatePlayer(dt: Float) {
         val t = tilePx
-        val speed = 175f * scale * (1f + upg[1] * 0.06f) * (if (potionT[0] > 0f) 1.5f else 1f)
+        val inWater = playerInWater()
+        if (inWater != wasInWater) {
+            wasInWater = inWater
+            if (inWater) {
+                sound.splash()
+                spawnBurst(px, py + t * 0.2f, 0xFF8FDAFF.toInt())
+            }
+        }
+        val speed = 175f * scale * (1f + upg[1] * 0.06f) * (if (potionT[0] > 0f) 1.5f else 1f) * (if (inWater) 0.55f else 1f)
         var hx = 0f
         if (joyOn) {
             val maxD = 70f * scale
@@ -777,6 +905,10 @@ class GameView(context: Context) : View(context) {
         }
         val grav = t * 64f
         vy += grav * dt
+        if (inWater) {
+            vy = min(vy, t * 14f)     // медленное падение в воде
+            vy -= t * 46f * dt         // плавучесть
+        }
         if (vy > t * 36f) vy = t * 36f
         val yNew = py + vy * dt
         val feet = yNew + hh
@@ -804,6 +936,11 @@ class GameView(context: Context) : View(context) {
         }
         px = px.coerceIn(t * 0.8f, mapW * t - t * 0.8f)
         py = py.coerceIn(t * 1.2f, mapH * t - t * 1.2f)
+
+        // автопереход через портал
+        if (state == State.PLAY && map[cellY(py)][playerCellX()] == PORTAL) {
+            switchDimension()
+        }
     }
 
     private fun updateHunger(dt: Float) {
@@ -813,20 +950,25 @@ class GameView(context: Context) : View(context) {
     }
 
     // ==================== МИР / ГЕНЕРАЦИЯ ====================
-    private fun startLevel() {
+    private fun startLevel(keepInv: Boolean = false) {
         state = State.PLAY
         alive = true
         won = false
         cats.clear()
         particles.clear()
-        inv.clear()
-        inv.add(ItemStack(IT_PICK_WOOD, 1))
-        inv.add(ItemStack(IT_SHO_WOOD, 1))
-        inv.add(ItemStack(WOOD, 8))
-        sel = -1
-        hp = maxHp()
-        hunger = maxHunger()
-        grace = 4f
+        if (!keepInv) {
+            inv.clear()
+            inv.add(ItemStack(IT_PICK_WOOD, 1))
+            inv.add(ItemStack(IT_SHO_WOOD, 1))
+            inv.add(ItemStack(WOOD, 8))
+            sel = -1
+            hp = maxHp()
+            hunger = maxHunger()
+            grace = 4f
+        } else {
+            sel = -1
+            grace = 1.5f
+        }
         spawnTimer = 2f
         gameStartT = 0f
         goal = 0
@@ -974,6 +1116,23 @@ class GameView(context: Context) : View(context) {
                 val cycell = (ss + dy).coerceIn(1, mapH - 2)
                 if (map[cycell][cxcell] != BEDROCK) map[cycell][cxcell] = FLOOR
             }
+            // озёра на поверхности (не в спавне)
+            repeat(2 + p.nextInt(3)) {
+                val lx = 6 + p.nextInt(mapW - 16)
+                val lw = 4 + p.nextInt(5)
+                for (dx in 0 until lw) {
+                    val lcx = (lx + dx).coerceIn(1, mapW - 2)
+                    if (abs(lcx - mapW / 2) < 7) continue
+                    val lt = surfaceTop.getOrElse(lcx) { base }
+                    val depth = if (dx == 0 || dx == lw - 1) 1 else 2
+                    for (dy in 0 until depth) {
+                        val lcy = lt + dy
+                        if (lcy in 1..mapH - 4 && map[lcy][lcx] != BEDROCK && map[lcy][lcx] != WOOD) {
+                            map[lcy][lcx] = WATER
+                        }
+                    }
+                }
+            }
         }
         // сундуки-сокровища (секретные локации)
         treasureLeft = 0
@@ -1011,6 +1170,27 @@ class GameView(context: Context) : View(context) {
                 map[cy][cx] = STONE
                 if (p.nextBoolean()) map[cy + 1][cx] = STONE
                 decoLeft--
+            }
+        }
+        // порталы: в мире — на правом краю, в шахте — у спавна
+        if (levelKind == 0) {
+            val pcx = mapW - 3
+            val ps = surfaceTop.getOrElse(pcx) { 40 }
+            for (dy in 0..1) {
+                val pcy = (ps - dy).coerceIn(2, mapH - 4)
+                map[pcy][pcx] = PORTAL
+            }
+            // неглубокая дорожка к порталу, чтобы до него легко дойти
+            for (dx in 1..4) {
+                val pxy = (pcx - dx).coerceIn(1, mapW - 2)
+                map[surfaceTop.getOrElse(pxy) { ps }][pxy] = PORTAL
+            }
+        } else {
+            val ccx = mapW / 2 + 4
+            val ccy = mapH / 2 - 1
+            if (map[ccy][ccx] == FLOOR) {
+                map[ccy][ccx] = PORTAL
+                map[ccy][ccx - 1] = PORTAL
             }
         }
         goalNeed = if (levelKind == 0) 16 else 14
@@ -1057,6 +1237,8 @@ class GameView(context: Context) : View(context) {
         b == DIRT -> if (cy > 0 && map[cy - 1][cx] == FLOOR) 0xFF5DB844.toInt() else 0xFF8B6B43.toInt()
         b == BAR -> 0xFFB08968.toInt()
         b == CHEST -> 0xFFFFD75E.toInt()
+        b == WATER -> 0xFF3E86E8.toInt()
+        b == PORTAL -> 0xFFB45AE6.toInt()
         isOre(b) -> 0xFFE8C435.toInt()
         else -> 0xFF7C8790.toInt()
     }
@@ -1125,6 +1307,10 @@ class GameView(context: Context) : View(context) {
         val cx = cellX(wx)
         val cy = cellY(wy)
         if (cx < 0 || cy < 0 || cx >= mapW || cy >= mapH) return
+        if (map[cy][cx] == PORTAL) {
+            switchDimension()
+            return
+        }
         if (isFishFood(handItem())) {
             val cand = cats.find { !it.tame && cellX(it.x) == cx && cellY(it.y) == cy }
             if (cand != null) { tameCat(cand); return }
@@ -1167,7 +1353,7 @@ class GameView(context: Context) : View(context) {
     private fun mineCell(cx: Int, cy: Int) {
         val b = map[cy][cx]
         mineTick = 0.35f
-        if (b == FLOOR || b == BEDROCK) return
+        if (b == FLOOR || b == BEDROCK || b == WATER || b == PORTAL) return
         val need = blockNeedTier(b)
         if (need > 0 && (toolKind(handItem()) != 1 || toolTier(handItem()) < need) && msgShow <= 0f) {
             msgShow = 2f
@@ -1211,7 +1397,8 @@ class GameView(context: Context) : View(context) {
             addItem(WOOD, 1)
             giveXp(1f)
         }
-                    sound.breakBlock(isOre(b), b == DIRT || b == FLOOR)
+                    sound.breakBlock(isOre(b), b == DIRT || b == FLOOR || b == WATER, b == WOOD || b == BAR)
+        dailyTick(0)
         if (Math.random() < 0.10) addItem(FOOD_BASE + (Math.random() * 60).toInt().coerceIn(0, 59), 1)
         checkGoal()
     }
@@ -1279,6 +1466,7 @@ class GameView(context: Context) : View(context) {
             state = State.OVER
             if (levelKind == 0) { if (levelIdx > bestWorld) { bestWorld = levelIdx; prefs.edit().putInt("bestWorld", bestWorld).apply() } }
             else { if (levelIdx > bestMine) { bestMine = levelIdx; prefs.edit().putInt("bestMine", bestMine).apply() } }
+            dailyTick(3)
             sound.over()
         }
     }
@@ -1340,6 +1528,7 @@ class GameView(context: Context) : View(context) {
         hunger = min(maxHunger(), hunger + f.hunger.toFloat())
         if (f.heal != 0) hp = min(maxHp(), hp + f.heal.toFloat())
         removeItem(item, 1)
+        dailyTick(1)
     }
 
     private fun giveXp(add: Float) {
@@ -1793,6 +1982,7 @@ class GameView(context: Context) : View(context) {
         msgSub = "Следует за тобой: +1 XP каждые 8 с"
         sound.meow()
         unlockAchievement("tame", "Друг котиков", "Котик приручен")
+        dailyTick(2)
         if (cats.count { it.tame } >= 3) grace = max(grace, 120f)
     }
 
@@ -1907,6 +2097,20 @@ class GameView(context: Context) : View(context) {
                     if (b == CHEST) {
                         fill.shader = RadialGradient(sx + t / 2, sy + t / 2, t * 1.35f, intArrayOf(0x66FFE082.toInt(), 0x26FFD75E.toInt(), 0x00FFD75E.toInt()), null, Shader.TileMode.CLAMP)
                         c.drawCircle(sx + t / 2, sy + t / 2, t * 1.35f, fill)
+                        fill.shader = null
+                    }
+                    if (b == WATER) {
+                        // анимированная волна на поверхности воды
+                        val ph = sin(animTime * 2.2f + cx * 0.8f) * t * 0.07f
+                        fill.color = 0x66BFE6FF.toInt()
+                        c.drawRect(sx, sy, sx + t, sy + t * 0.15f + ph, fill)
+                        fill.color = 0x338CF0FF.toInt()
+                        c.drawRect(sx, sy, sx + t, sy + t * 0.07f + ph * 0.5f, fill)
+                    }
+                    if (b == PORTAL) {
+                        val pm = sin(animTime * 3f + cx * 0.9f) * 0.3f + 1f
+                        fill.shader = RadialGradient(sx + t / 2, sy + t / 2, t * 1.3f * pm, intArrayOf(0x88B45AE6.toInt(), 0x22B45AE6.toInt(), 0x00B45AE6.toInt()), null, Shader.TileMode.CLAMP)
+                        c.drawCircle(sx + t / 2, sy + t / 2, t * 1.3f * pm, fill)
                         fill.shader = null
                     }
                     if (blockDmg[cy][cx] > 0f) {
@@ -2619,9 +2823,50 @@ class GameView(context: Context) : View(context) {
         c.drawText("Уровень " + level + "  •  Мир " + bestWorld + "  •  Шахта " + bestMine, W / 2f, l.infoY, text)
         text.color = 0x88E0B84A.toInt()
         c.drawText("🏆 Достижений: " + achCount, W / 2f, l.infoY + 18f * s, text)
+
+        // ежедневное задание
+        val dr = dailyPanel()
+        drawCard(c, dr)
+        dailyClaimRect = null
+        text.textAlign = Paint.Align.LEFT
+        text.textSize = 12f * s
+        text.color = 0xFFFFD54A.toInt()
+        c.drawText("📅 Задание дня", dr.left + 12f * s, dr.top + 18f * s, text)
+        text.textSize = 10.5f * s
+        text.color = 0xFFEAF7EF.toInt()
+        c.drawText(dailyDesc(), dr.left + 12f * s, dr.top + 36f * s, text)
+        drawBar(c, RectF(dr.left + 12f * s, dr.top + 46f * s, dr.right - 12f * s, dr.top + 52f * s), dailyProg.toFloat() / dailyTarget, 0xFFB45AE6.toInt(), 0x66000000.toInt())
+        if (dailyDone) {
+            text.textAlign = Paint.Align.RIGHT
+            text.textSize = 11f * s
+            text.color = 0xFF9FE08A.toInt()
+            c.drawText("Сделано ✓", dr.right - 12f * s, dr.top + 26f * s, text)
+        } else if (dailyProg >= dailyTarget) {
+            val claim = RectF(dr.right - 106f * s, dr.top + 12f * s, dr.right - 8f * s, dr.bottom - 8f * s)
+            drawButton(c, claim, "Забрать", BtnStyle.PRIMARY)
+            dailyClaimRect = claim
+        } else {
+            text.textAlign = Paint.Align.RIGHT
+            text.textSize = 10f * s
+            text.color = 0x99FFFFFF.toInt()
+            c.drawText("Награда +" + dailyReward() + " XP", dr.right - 12f * s, dr.top + 28f * s, text)
+        }
+        if (dailyToastT > 0f) {
+            val tw = min(W * 0.92f, 340f * s)
+            val tr = RectF(W / 2f - tw / 2, dr.top - 34f * s, W / 2f + tw / 2, dr.top - 8f * s)
+            fill.shader = null
+            fill.color = 0xE62A4A2E.toInt()
+            c.drawRoundRect(tr, 12f * s, 12f * s, fill)
+            text.textAlign = Paint.Align.CENTER
+            text.textSize = 11f * s
+            text.color = 0xFFBFEFFF.toInt()
+            c.drawText(dailyToasted, tr.centerX(), tr.centerY() + 4f * s, text)
+        }
     }
 
     private fun tapMenu(x: Float, y: Float) {
+        val cr = dailyClaimRect
+        if (cr != null && cr.contains(x, y)) { dailyClaim(); return }
         val l = menuUi()
         if (l.play.contains(x, y)) { levelKind = 0; levelIdx = worldSel; startLevel() }
         else if (l.worlds.contains(x, y)) { state = State.LEVELS; prevState = State.MENU }
@@ -3065,19 +3310,49 @@ class GameView(context: Context) : View(context) {
         return top to rowH
     }
 
+    private var craftCat = 0
+
+    private fun craftFiltered(): List<Recipe> = if (craftCat == 0) recipes else recipes.filter { r ->
+        when (craftCat) {
+            1 -> isTool(r.result)
+            2 -> isWeapon(r.result)
+            3 -> !isTool(r.result) && !isWeapon(r.result) && !isFood(r.result) && !isPotion(r.result)
+            4 -> isFood(r.result)
+            else -> isPotion(r.result)
+        }
+    }
+
+    private fun craftChips(): Array<RectF> {
+        val card = levelsCard()
+        val s = scale
+        val gap = 6f * s
+        val cw = (card.width() - 24f * s - 5f * gap) / 6f
+        return (0 until 6).map { i ->
+            RectF(card.left + 12f * s + i * (cw + gap), card.top + 52f * s, card.left + 12f * s + i * (cw + gap) + cw, card.top + 72f * s)
+        }.toTypedArray()
+    }
+
     private fun drawCraft(c: Canvas) {
         dim(c, 0.55f)
         val card = levelsCard()
         drawCard(c, card)
         val s = scale
         titleText(c, "Крафт", W / 2f, card.top + 44f * s, 20f * s)
+        val filtered = craftFiltered()
+        // фильтры-чипы
+        val chips = craftChips()
+        val chipNames = arrayOf("Все", "Инстр.", "Оружие", "Блоки", "Еда", "Зелья")
+        for (ci in chips.indices) {
+            val cr = chips[ci]
+            drawButton(c, cr, chipNames[ci], if (ci == craftCat) BtnStyle.PRIMARY else BtnStyle.SECONDARY)
+        }
         val (top, rowH) = craftRowsArea()
-        val pages = (recipes.size + 4) / 5
+        val pages = maxOf(1, (filtered.size + 4) / 5)
         craftScroll = craftScroll.coerceIn(0, pages - 1)
         for (i in 0 until 5) {
             val idx = craftScroll * 5 + i
-            if (idx >= recipes.size) break
-            val rp = recipes[idx]
+            if (idx >= filtered.size) break
+            val rp = filtered[idx]
             val r = RectF(card.left + 12f * s, top + i * rowH, card.right - 12f * s, top + (i + 1) * rowH - 4f * s)
             fill.shader = null
             fill.color = 0x55264037.toInt()
@@ -3122,13 +3397,22 @@ class GameView(context: Context) : View(context) {
     private fun craftTap(x: Float, y: Float) {
         val card = levelsCard()
         val s = scale
+        val chips = craftChips()
+        for (ci in chips.indices) {
+            if (chips[ci].contains(x, y)) {
+                craftCat = if (craftCat == ci) 0 else ci
+                craftScroll = 0
+                return
+            }
+        }
+        val filtered = craftFiltered()
         val (top, rowH) = craftRowsArea()
         for (i in 0 until 5) {
             val idx = craftScroll * 5 + i
-            if (idx >= recipes.size) break
+            if (idx >= filtered.size) break
             val r = RectF(card.left + 12f * s, top + i * rowH, card.right - 12f * s, top + (i + 1) * rowH - 4f * s)
             val cb = RectF(r.right - (60f * s + 8f * s), r.top + 8f * s, r.right - 8f * s, r.bottom - 8f * s)
-            if (cb.contains(x, y)) { craftRecipe(recipes[idx]); return }
+            if (cb.contains(x, y)) { craftRecipe(filtered[idx]); return }
         }
         val u = craftUi()
         val pages = (recipes.size + 4) / 5
@@ -3418,11 +3702,14 @@ class GameView(context: Context) : View(context) {
 
         fun start() = play("start", 1f, 1f)
         fun tick() = play("jump", 1.1f + Math.random().toFloat() * 0.2f, 0.35f)
-        fun breakBlock(ore: Boolean, soft: Boolean = false) = when {
+        fun breakBlock(ore: Boolean, soft: Boolean = false, wood: Boolean = false) = when {
             ore -> play("hiss1", 1.22f + Math.random().toFloat() * 0.12f, 0.72f)
+            wood -> play("hiss1", 1.45f + Math.random().toFloat() * 0.12f, 0.6f)
             soft -> play("land", 1.12f + Math.random().toFloat() * 0.16f, 0.55f)
             else -> play("hiss1", 0.72f + Math.random().toFloat() * 0.12f, 0.62f)
         }
+        fun splash() = play("drip", 1.6f + Math.random().toFloat() * 0.2f, 0.8f)
+        fun portal() = play("purreow1", 1.35f, 0.7f)
         fun place() = play("start", 0.8f + Math.random().toFloat() * 0.3f, 0.7f)
         fun eat() = play("eat1", 1f, 0.9f)
         fun catHurt() = play("hurt" + (1 + (Math.random() * 3).toInt()).coerceIn(1, 3), 0.95f + Math.random().toFloat() * 0.15f, 1f)
