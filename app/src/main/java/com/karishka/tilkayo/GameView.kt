@@ -97,6 +97,8 @@ class GameView(context: Context) : View(context) {
     private var hp = 20f
     private var hunger = 20f
     private var xp = 0f
+    private var totalXp = 0f
+    private var totalFood = 0
     private var level = 1
     private var nextNeed = 30f
     private var points = 0
@@ -189,7 +191,14 @@ class GameView(context: Context) : View(context) {
         "tame" to "😻 Друг котиков — приручить кота",
         "boss" to "👑 Победитель короля — одолеть босса",
         "lvl5" to "✨ Опытный игрок — 5 уровень",
-        "win" to "🏆 Победитель — пройти мир"
+        "win" to "🏆 Победитель — пройти мир",
+        "portal" to "🌀 Портал — первое путешествие между мирами",
+        "depth" to "🕳 Глубокий копатель — опуститься на 40 блоков",
+        "kill10" to "⚔ Охотник на котов — 10 побед за забег",
+        "food" to "🍒 Гурман — съесть 20 порций еды",
+        "potion" to "⚗ Зельевар — выпить зелье",
+        "worlds" to "🌎 Путешественник — пройти 5 миров",
+        "rich" to "💰 Зажиточный — накопить 1500 XP"
     )
     private var settingsToast = ""
     private var settingsToastT = 0f
@@ -258,6 +267,8 @@ class GameView(context: Context) : View(context) {
         upg[6] = prefs.getInt("upg6", 0).coerceIn(0, 10)
         level = prefs.getInt("level", 1).coerceAtLeast(1)
         xp = prefs.getFloat("xp", 0f)
+        totalXp = prefs.getFloat("totalXp", 0f)
+        totalFood = prefs.getInt("foodCount", 0)
         points = prefs.getInt("points", 0).coerceAtLeast(0)
         nextNeed = 30f + (level - 1) * 20f
         val today = System.currentTimeMillis() / 86_400_000L
@@ -723,6 +734,7 @@ class GameView(context: Context) : View(context) {
         if (dailyToastT > 0f) dailyToastT -= dt
         if (mineTick > 0f) mineTick = max(0f, mineTick - dt)
         deepest = max(deepest, (py / tilePx).toInt())
+        if (deepest >= 40) unlockAchievement("depth", "Глубокий копатель", "Опустился на 40 блоков")
         if (state == State.PLAY && alive) {
             t += dt
             gameStartT += dt
@@ -1445,6 +1457,7 @@ class GameView(context: Context) : View(context) {
     private fun killCat(c: Cat) {
         cats.remove(c)
         runKills++
+        if (runKills >= 10) unlockAchievement("kill10", "Охотник на котов", "10 побед за забег")
         sound.catDeath()
         for (i in 0..15) spawnBurst(c.x + rand(-tilePx, tilePx), c.y + rand(-tilePx, tilePx), if (c.boss) 0xFFFFD54A.toInt() else 0xFFFF6B81.toInt())
         if (c.boss) {
@@ -1466,6 +1479,7 @@ class GameView(context: Context) : View(context) {
             state = State.OVER
             if (levelKind == 0) { if (levelIdx > bestWorld) { bestWorld = levelIdx; prefs.edit().putInt("bestWorld", bestWorld).apply() } }
             else { if (levelIdx > bestMine) { bestMine = levelIdx; prefs.edit().putInt("bestMine", bestMine).apply() } }
+            if (maxOf(bestWorld, bestMine) >= 5) unlockAchievement("worlds", "Путешественник", "Пройдено 5 миров и шахт")
             dailyTick(3)
             sound.over()
         }
@@ -1516,6 +1530,7 @@ class GameView(context: Context) : View(context) {
         sound.eat()
         if (isPotion(item)) {
             removeItem(item, 1)
+            unlockAchievement("potion", "Зельевар", "Выпито зелье")
             when (item) {
                 POTION_BASE -> { hp = min(maxHp(), hp + 12f); spawnBurst(px, py - tilePx * 0.4f, 0xFFFF5470.toInt()) }
                 POTION_BASE + 1 -> potionT[0] = potionT[0].coerceAtLeast(30f)
@@ -1528,11 +1543,18 @@ class GameView(context: Context) : View(context) {
         hunger = min(maxHunger(), hunger + f.hunger.toFloat())
         if (f.heal != 0) hp = min(maxHp(), hp + f.heal.toFloat())
         removeItem(item, 1)
+        totalFood++
+        prefs.edit().putInt("foodCount", totalFood).apply()
+        if (totalFood >= 20) unlockAchievement("food", "Гурман", "Съедено 20 порций еды")
         dailyTick(1)
     }
 
     private fun giveXp(add: Float) {
-        if (add != 0f) xp += add
+        if (add != 0f) {
+            xp += add
+            totalXp += add
+        }
+        if (totalXp >= 1500f) unlockAchievement("rich", "Зажиточный", "1500 XP накоплено")
         var leveled = false
         while (xp >= nextNeed) {
             xp -= nextNeed
@@ -3497,7 +3519,8 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun saveProgress() {
-        prefs.edit().putInt("level", level).putFloat("xp", xp).putInt("points", points).apply()
+        prefs.edit().putInt("level", level).putFloat("xp", xp).putInt("points", points)
+        .putFloat("totalXp", totalXp).putInt("foodCount", totalFood).apply()
     }
 
     // ==================== ПАУЗА / КОНЕЦ ====================
